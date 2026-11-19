@@ -4,7 +4,7 @@ ECG Lead Field Solver -- First-Principles Reciprocal Method
 
 Computes body-surface ECG signals from cardiac transmembrane potentials
 (Vm) on a combined heart-torso tetrahedral FE mesh.  This implementation
-follows the openCARP / Potse (2018) lead-field algorithm using rigorous
+follows the Potse (2018) lead-field algorithm using rigorous
 Dirichlet grounding (no penalty term) and full float64 numerics.
 
 Physics
@@ -57,7 +57,7 @@ The pure-Neumann operator has a 1-D null space (constants), so the
 solution is unique only up to an additive constant.  We fix that
 constant by a physical ground choice: the Right Leg (RL) electrode is
 grounded, u(g) = 0, via symmetric Dirichlet row/column elimination.
-This is the same gauge used by openCARP.
+This fixes the gauge of the lead field.
 
 Reciprocity (lead field)
 ------------------------
@@ -104,7 +104,6 @@ References
   augmented monodomain model for the cardiac source", IEEE TBME 58(8).
 - Krassowska W., Neu J. C., 1994, "Effective boundary conditions for
   syncytial tissues", IEEE TBME 41(2).
-- openCARP: https://opencarp.org/  (ecg.cc / IGBReader).
 """
 
 from typing import Dict, Optional
@@ -130,7 +129,7 @@ warnings.filterwarnings(
 Tensor = torch.Tensor
 
 # Internal compute precision for the elliptic ECG solve.
-# openCARP uses double precision (PETSc default); lower precision
+# Double precision is used (as PETSc does by default); lower precision
 # degrades lead-field accuracy dramatically, especially near the ground
 # electrode where the solution has a strong gradient.
 _F64 = torch.float64
@@ -372,15 +371,15 @@ class LeadField:
     # ================================================================== #
     def load_electrodes(self, filepath, names=None):
         """
-        Load electrode torso-node indices from a CARP-style .vtx file.
+        Load electrode torso-node indices from a .vtx file.
 
-        Default electrode ordering (openCARP "lf_src.vtx"):
+        Default electrode ordering (as in "lf_src.vtx"):
             V1, V2, V3, V4, V5, V6, RA, LA, RL, LL
         """
         if names is None:
             names = ["V1","V2","V3","V4","V5","V6","RA","LA","RL","LL"]
 
-        # CARP .vtx format:  line 1 = count, line 2 = "extra"/"intra",
+        # .vtx format:  line 1 = count, line 2 = "extra"/"intra",
         # remaining lines = node indices.  Some tools omit the "extra"
         # line, so be tolerant.
         with open(filepath, "r") as f:
@@ -757,25 +756,31 @@ class LeadField:
             "II",  "aVL", "V2", "V5",
             "III", "aVF", "V3", "V6",
         ]
-        fig, axes = plt.subplots(3, 4, figsize=(14, 7), sharex=True)
-        for ax, lead in zip(axes.flat, order):
+        sigs = {}
+        for lead in order:
             sig = ecg_dict[lead].detach().cpu().numpy()
             if smooth_sigma > 0:
                 sig = gaussian_filter1d(sig, sigma=smooth_sigma)
-            if dt is not None:
-                t = np.arange(len(sig)) * dt
-                ax.plot(t, sig, "k", lw=0.8)
-                ax.set_xlabel("ms", fontsize=8)
-            else:
-                ax.plot(sig, "k", lw=0.8)
+            sigs[lead] = sig
+        # One y-range shared by all leads (so amplitudes stay comparable),
+        # scaled to the largest deflection so the waveforms fill the panels.
+        lim = 1.15 * max(np.abs(s).max() for s in sigs.values()) + 1e-12
+
+        fig, axes = plt.subplots(3, 4, figsize=(14, 7), sharex=True)
+        for ax, lead in zip(axes.flat, order):
+            sig = sigs[lead]
+            t = np.arange(len(sig)) * (dt if dt is not None else 1)
+            ax.axhline(0, color="0.6", lw=0.5)
+            ax.plot(t, sig, "k", lw=0.9)
             ax.set_title(lead, fontsize=10, fontweight="bold")
-            ax.set_ylim(-5, 4)            # fixed, consistent scale (~ -4..4 mV)
-            ax.set_yticks([-4, -2, 0, 2, 4])
+            ax.set_ylim(-lim, lim)
             ax.grid(True, alpha=0.3)
             ax.spines["top"].set_visible(False)
             ax.spines["right"].set_visible(False)
+        for ax in axes[-1]:
+            ax.set_xlabel("time (ms)" if dt is not None else "sample", fontsize=9)
 
-        fig.supylabel("Potential (a.u.)", fontsize=11)
+        fig.supylabel("Potential (mV)", fontsize=11)
         fig.suptitle("12-Lead ECG (lead-field reciprocity, Dirichlet gauge)",
                      fontsize=13)
         plt.tight_layout(rect=[0.03, 0.0, 1, 0.96])

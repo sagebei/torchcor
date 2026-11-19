@@ -1,12 +1,9 @@
 """Nonlinear driver for :mod:`torchcor.mechanics`.
 
-Coordinates the three nested loops of a quasi-static finite-strain solve --
-load continuation, augmented Lagrangian updates, and Newton-Raphson -- together
-with the convergence tests and the recovery paths when any of them fails.
-
-All numerical work is delegated: :mod:`torchcor.mechanics.assembly` builds the
-residual and tangent, :mod:`torchcor.mechanics.linear` solves the linear
-systems. This module contains no geometry or benchmark-specific decisions.
+Load continuation, augmented Lagrangian updates and Newton-Raphson, with their
+convergence tests and recovery paths.  Residual and tangent come from
+:mod:`torchcor.mechanics.assembly`; linear solves from
+:mod:`torchcor.mechanics.linear` and :mod:`torchcor.mechanics.preconditioner`.
 """
 
 from __future__ import annotations
@@ -19,9 +16,9 @@ import numpy as np
 import torch
 
 from torchcor.mechanics.assembly import FiniteStrainProblem
-from torchcor.mechanics.linear import (
-    BiCGStab, BlockJacobiPreconditioner, ConjugateGradient, KrylovSolver,
-)
+from torchcor.mechanics.linear import BiCGStab, ConjugateGradient, GMRES, KrylovSolver
+from torchcor.mechanics.preconditioner import (
+    BlockJacobiPreconditioner, Preconditioner, SmoothedAggregationAMG)
 
 
 __all__ = ["SolveReport", "QuasiStaticSolver", "DynamicSolver"]
@@ -37,27 +34,19 @@ class SolveReport:
     newton_iterations: int
     linear_iterations: int
     volume_error: float            #: max projected volume-constraint error
-    #: Smallest J of the *end* state.  A beat that deforms hard and springs
-    #: back ends near one, so this does not describe the loaded state; see
-    #: :attr:`worst_jacobian`.
+    #: Smallest J of the end state; see :attr:`worst_jacobian` for the loaded state.
     min_jacobian: float
     residual: float
     wall_time: float
-    #: Full-quadrature volume diagnostics; see
-    #: :meth:`FiniteStrainProblem.volume_diagnostics`.
+    #: Full-quadrature volume diagnostics (:meth:`FiniteStrainProblem.volume_diagnostics`).
     volume: Dict[str, float] = field(default_factory=dict)
     #: Peak CUDA memory allocated during the solve, in MiB (0 on CPU).
     peak_memory_mib: float = 0.0
-    #: Smallest J over the whole interval, including the initial state, and
-    #: when it happened.  This is the one to report: the end state is not the
-    #: worst state, and neither is the first step.
+    #: Smallest J over the whole interval, initial state included, and its time.
     worst_jacobian: float = float("nan")
     worst_jacobian_time: float = float("nan")
-    #: Why load steps were rejected, and how often.  Reaching full load after
-    #: many cutbacks is not the same as never stumbling, and the cause says
-    #: which part of the solve to look at.  The categories follow PETSc's
-    #: ``SNESConvergedReason``: function-domain error, linear-solve failure,
-    #: line-search failure, and iteration-limit.
+    #: Rejected load steps by reason: domain error, linear-solve failure,
+    #: line-search failure or iteration limit.
     cutbacks: Dict[str, int] = field(default_factory=dict)
 
     def __str__(self) -> str:  # pragma: no cover - cosmetic
@@ -83,88 +72,52 @@ class SolveReport:
 class QuasiStaticSolver:
     """Load continuation, mixed volume constraints, and Newton's method.
 
-    Newton uses the consistent tangent with the line search that structural
-    finite-element codes use.  ``line_search="critical-point"`` -- the default,
-    and the only search implemented -- is a secant search for the point where
-    the energy slope ``G(alpha) = du . R(u + alpha du)`` vanishes (Crisfield,
-    *Non-linear Finite Element Analysis of Solids and Structures*, vol. 1,
-    section 9.5; the same merit as PETSc's ``SNESLINESEARCHCP``, and as Ratel's
-    solver).  It is *not* residual-norm backtracking, and is named for what it
-    does.  The residual *norm* is
-    deliberately not the merit function.  On an unloaded body ``|R(0)|`` is
-    just the applied load and is tiny, while a correct Newton step raises the
-    internal forces, so a sufficient-decrease test on ``|R|`` rejects the very
-    step that solves the problem and backtracks to a step length of order
-    1e-3, taking a residual reduction of 0.04% per iteration for ever.  The
-    energy slope has no such defect: it is the derivative of the potential
-    along the correction, and it is happy for the residual to rise on the way
-    to equilibrium.  A trial that leaves the admissible region -- an inverted
-    element or a non-finite residual -- is cut back instead, as ``SNES`` does
-    with a domain error, since the merit does not exist there.  A solve is
-    abandoned when the residual grows past ``divergence_tol`` times the
-    smallest it has reached (``SNESSetDivergenceTolerance``), or when it
-    exhausts ``max_newton``, which defaults to PETSc's ``SNES`` limit of 50.
-    That budget is generous on purpose: with an adaptive forcing term the early
-    corrections are cheap, and abandoning an increment costs a whole retry.
-    Nothing here tries to detect "converging too slowly" -- see :meth:`_newton`
-    for why every such test misfires on this problem.
+    Newton uses the consistent tangent and Crisfield's line search
+    (``line_search="critical-point"``, as PETSc's ``SNESLINESEARCHCP``): a
+    secant search for the root of the energy slope ``G(alpha) = du . R(u + alpha du)``.
+    The residual norm is deliberately not the merit: a correct step from an
+    unloaded state raises ``|R|``, so norm backtracking stalls.
+    Inadmissible trials (inverted element, non-finite residual) are cut back.
+    ``line_search="none"`` takes full steps and is not recommended.  A solve
+    fails when the residual exceeds ``divergence_tol`` times its smallest value
+    or after ``max_newton`` corrections (PETSc's default 50).
 
-    The load increment is chosen from how hard the last one was.  The
-    controller is FEBio's automatic time stepper (``FETimeStepController::
-    AutoTimeStep``): the increment moves toward ``max_load_step`` by at most
-    20% of the gap when the last one converged in fewer than
-    ``optimal_newton`` corrections, and eases off in proportion when it took
-    more.  The ceiling is the whole load, Abaqus's default; because the
-    controller only ever closes a fifth of the remaining gap, it approaches
-    a large ceiling without overshooting it, and a lower one (FEBio's usual
-    three times the initial increment) measured 20-40% slower on both
-    benchmarks for no gain in reliability.  Growing by a fixed factor after every success instead guarantees a
-    periodic overshoot, a wasted failed increment and a cutback.  Cutbacks
-    follow Abaqus's ``*CONTROLS`` table: a quarter for divergence or a domain
-    failure, a half otherwise, and at most ``max_attempts`` = 5 tries at one
-    load level, the number FEBio's ``max_retries`` also uses.  Each increment
-    starts from a linear extrapolation of the previous one -- Abaqus's default
-    increment extrapolation, abandoned when the increment has shrunk below a
-    tenth of the last accepted one (Abaqus ``D_E``) -- which keeps Newton near
-    its quadratic regime rather than restarting it from a state the new load
-    has already left.
+    Load increments follow FEBio's automatic time stepper: towards
+    ``max_load_step`` by at most 20% of the gap when the last increment took
+    fewer than ``optimal_newton`` corrections, smaller in proportion when it
+    took more.  Cutbacks follow Abaqus: a quarter for divergence or a domain
+    failure, a half otherwise, at most ``max_attempts`` tries per load level.
+    With ``extrapolate`` each increment starts from a linear extrapolation of
+    the last one.  A failed step restores displacement and all pressure
+    multipliers before retrying.
 
-    The forcing term for the inner solve is Eisenstat-Walker's choice 2 at
-    PETSc's constants, with the tolerance held non-increasing within a solve.
-    The GPU references (Brown et al. 2022; ExaDG) use a fixed 1e-3 instead;
-    measured on the ventricle that took 23.4 s with three cutbacks where the
-    adaptive term took 11.5 s with none, because it lets the early, badly
-    modelled corrections be cheap and only the last ones exact.
+    Krylov tolerances follow Eisenstat-Walker choice 2 at PETSc's constants,
+    starting from ``forcing_initial`` and non-increasing within a solve; a
+    smaller start (e.g. 1e-3) trades linear iterations for fewer assemblies.
+    An unconverged linear solve is still used if its true relative residual is
+    below ``linear_forcing``.  ``max_krylov`` caps each linear solve (``None``:
+    10000 for CG, 20000 for the nonsymmetric fallback); with multigrid a low
+    cap makes a hopeless solve fail fast.
 
-    ``line_search="none"`` selects full Newton corrections. It is not
-    recommended: without a search an inadmissible trial has nowhere to go but a
-    cutback, so a single overshoot throws away the whole increment.
-    Useful inexact linear solves must satisfy a true-residual
-    forcing bound below one. Load-step failure restores displacement and all
-    pressure multipliers before retrying a smaller increment.
+    ``newton_rtol`` scales the larger of the internal and external force norms;
+    ``newton_atol`` is an absolute floor in force units.  ``al_tol`` bounds the
+    projected mixed volume constraint; local volume errors need an independent
+    check.
 
-    ``newton_rtol`` scales by the larger internal/external force norm;
-    ``newton_atol`` supplies an absolute floor in the chosen force units.
-    ``al_tol`` bounds the projected mixed volume constraint. Local volume
-    errors must be checked separately with independent quadrature.
-
-    The Krylov method is chosen from the assembled tangent rather than assumed.
-    A follower pressure gives a nonsymmetric load stiffness in general, but the
-    nonsymmetric part is an edge term on the boundary of the loaded surface
-    (Bonet & Wood, *Nonlinear Continuum Mechanics for Finite Element Analysis*,
-    section 6.5; Simo, Taylor & Wriggers 1991), so a pressure whose surface is
-    closed or whose edge is constrained -- an inflated ventricle held at the
-    base -- assembles a symmetric tangent. Assuming otherwise is expensive:
-    BiCGStab can break down, and was observed diverging to a relative residual
-    of 27 after 20,000 iterations on a system that conjugate gradients solve in
-    530. So the symmetry is measured on the assembled values, and CG is used
-    when it holds. A caller may supply a Krylov solver explicitly.
+    Unless ``linear_solver`` is given, the Krylov method follows the assembled
+    tangent: CG when it is symmetric, as a follower pressure on a closed or
+    edge-constrained surface still gives (Bonet & Wood, section 6.5).
+    Otherwise GMRES under multigrid and BiCGStab under (block) Jacobi, given or
+    default: restarted GMRES stagnates under block Jacobi on the nearly
+    incompressible beam of Land P1, while BiCGStab, keeping no basis to
+    restart, only needs more iterations.
     """
 
     def __init__(
         self,
         problem: FiniteStrainProblem,
         linear_solver: Optional[KrylovSolver] = None,
+        preconditioner: Optional[Preconditioner] = None,
         newton_rtol: float = 1e-9,
         newton_atol: float = 1e-10,
         linear_forcing: float = 0.5,
@@ -180,12 +133,15 @@ class QuasiStaticSolver:
         al_tol: float = 1e-5,
         max_al: int = 10,
         verbose: bool = True,
+        forcing_initial: float = 0.1,
+        max_krylov: Optional[int] = None,
     ) -> None:
         self.problem = problem
-        # Chosen at each Newton solve, once the tangent exists to look at,
-        # unless the caller supplied a method explicitly.
+        # Chosen from each tangent (see _ensure_solver) unless supplied.
         self.linear_solver = linear_solver
         self._user_solver = linear_solver is not None
+        # Block Jacobi if None; e.g. SmoothedAggregationAMG(mesh.points) on a large mesh.
+        self.preconditioner = preconditioner
         self._symmetric = None
         self.newton_rtol = float(newton_rtol)
         self.newton_atol = float(newton_atol)
@@ -197,10 +153,11 @@ class QuasiStaticSolver:
         self.max_load_step = float(max_load_step)
         self.max_attempts = int(max_attempts)
         self.extrapolate = bool(extrapolate)
-        #: Eisenstat-Walker choice 2 at PETSc's constants, except the start:
-        #: PETSc's 0.3 stalls a weak-penalty problem (kappa/mu = 5) that 0.1
-        #: solves, and 0.1 costs 5% on the ventricle.
-        self.forcing_initial = 0.1
+        #: Starting relative linear tolerance for Eisenstat-Walker choice 2.
+        self.forcing_initial = float(forcing_initial)
+        self.max_krylov = None if max_krylov is None else int(max_krylov)
+        if self.max_krylov is not None and self.max_krylov < 1:
+            raise ValueError(f"max_krylov must be at least 1, got {self.max_krylov}")
         self.forcing_max = 0.9
         self.forcing_gamma = 1.0
         self.forcing_alpha = 0.5*(1.0 + 5.0**0.5)
@@ -208,8 +165,7 @@ class QuasiStaticSolver:
         self._eta = self.forcing_initial
         self._previous_norm = None
         self._indefinite = None
-        #: Accept once ``|G(alpha)|`` has fallen to this fraction of ``|G(0)|``;
-        #: Crisfield recommends a slack value so the full step is usually taken.
+        #: Accept once ``|G(alpha)|`` falls to this fraction of ``|G(0)|``.
         self.line_search_beta = 0.9      # FEBio lstol
         self.min_alpha = 1e-10
         self.max_alpha = 1.0             # PETSc CP maxlambda, Abaqus s_max, FEBio
@@ -219,18 +175,19 @@ class QuasiStaticSolver:
         self.al_tol = float(al_tol)
         self.max_al = int(max_al)
         self.verbose = bool(verbose)
+        #: Optional bordering constraint (see :meth:`_bordered`); ``None`` is plain Newton.
+        self.border = None
+        #: Cached ``-K^-1 B`` of the border; ``None`` rebuilds it.
+        self.border_response = None
+        #: Rebuild ``border_response`` after a solve needing more corrections than this.
+        self.border_refresh = 4
 
         self._validate()
         self._newton_count = 0
         self._krylov_count = 0
 
     def _validate(self) -> None:
-        """Reject settings a run could not terminate under.
-
-        ``min_load_step = 0`` is the dangerous one: cutbacks halve the step
-        until it underflows, and ``dlam < 0`` never becomes true, so the
-        continuation loop retries for ever.
-        """
+        """Reject settings a run could not terminate under (e.g. ``min_load_step = 0``)."""
         if self.line_search not in ("critical-point", "none"):
             raise ValueError("line_search must be 'critical-point' or 'none'")
         positive = dict(min_load_step=self.min_load_step, al_tol=self.al_tol,
@@ -251,6 +208,8 @@ class QuasiStaticSolver:
                 raise ValueError(f"{name} must be at least 1, got {value}")
         if not 0.0 < self.linear_forcing < 1.0:
             raise ValueError("linear_forcing must lie strictly between 0 and 1")
+        if not np.isfinite(self.forcing_initial) or not 0.0 < self.forcing_initial < 1.0:
+            raise ValueError("forcing_initial must lie strictly between 0 and 1")
         if not (np.isfinite(self.divergence_tol) and self.divergence_tol > 1.0):
             raise ValueError("divergence_tol must exceed 1, got "
                              f"{self.divergence_tol}")
@@ -279,13 +238,7 @@ class QuasiStaticSolver:
 
     # ----------------------------------------------------------------- newton
     def _system(self, u, load_factor, tangent):
-        """Residual and tangent of the system Newton solves.
-
-        Quasi-statics solves the problem's own force balance; a time
-        integrator overrides this to add inertia and evaluate at its own
-        intermediate state, and inherits everything else -- line search,
-        forcing term, Krylov choice, cutbacks -- unchanged.
-        """
+        """Residual and tangent of the system Newton solves; time integrators override it."""
         return self.problem.evaluate(u, load_factor, tangent)
 
     def _probe(self, u, load_factor):
@@ -303,10 +256,8 @@ class QuasiStaticSolver:
     def _threshold(self, info: dict) -> float:
         """The residual this solve has to reach, in force units.
 
-        Progress is measured against this rather than against the residual the
-        solve started from.  Starting from an unloaded state ``|R(0)|`` is only
-        the applied load, so a step that correctly raises the internal forces
-        looks like divergence when compared with it.
+        Progress is measured against this, not the starting residual, which on
+        an unloaded body is only the applied load.
         """
         scales = (info["fint_norm"], info["fext_norm"])
         if not all(np.isfinite(s) and s >= 0.0 for s in scales):
@@ -314,29 +265,17 @@ class QuasiStaticSolver:
         return max(self.newton_atol, self.newton_rtol * max(*scales, 0.0))
 
     def _converged(self, norm: float, info: dict) -> bool:
-        """Force-residual test: absolute *or* relative to the natural force scale.
+        """Force-residual test: absolute *or* relative to ``max(|f_int|, |f_ext|)``.
 
-        The relative scale ``max(|f_int|, |f_ext|)`` vanishes together with the
-        residual on an unloaded body, so a relative test alone can never be
-        satisfied there.  The absolute tolerance is what makes the trivial case
-        terminate; it is in the model's force units and is user-visible.
+        The relative scale vanishes on an unloaded body, so ``newton_atol`` is
+        what lets the trivial case terminate.
         """
         threshold = self._threshold(info)
         return bool(np.isfinite(norm) and np.isfinite(threshold)
                     and norm <= threshold)
 
     def _forcing(self, norm: float, history, threshold: float) -> float:
-        """Eisenstat-Walker adaptive forcing term (PETSc's ``-snes_ksp_ew``).
-
-        Solving the first corrections of an increment to a tight tolerance is
-        wasted work: the tangent they are built from is a poor model of a
-        state far from equilibrium.  Choice 2 of Eisenstat & Walker (1996)
-        sets the tolerance from how well the last correction actually
-        predicted the residual drop, so early solves are cheap and only the
-        final ones are exact.  A fixed tolerance instead pays the tightest
-        price at every iteration, which on a weakly preconditioned system is
-        where most of the run goes.  Constants are PETSc's defaults.
-        """
+        """Eisenstat-Walker choice 2 forcing term (PETSc's ``-snes_ksp_ew``)."""
         if len(history) < 2 or not np.isfinite(norm):
             self._eta = self.forcing_initial
             return self._eta
@@ -348,34 +287,20 @@ class QuasiStaticSolver:
         if safeguard > self.forcing_threshold:
             eta = max(eta, safeguard)
         eta = min(eta, self.forcing_max)
-        # Eisenstat-Walker assumes the residual decreases from one correction
-        # to the next; ours rises over the first few (see :meth:`_newton`), and
-        # the raw ratio answers that by *loosening* to the 0.9 cap, which
-        # returns a direction so inexact it stops being a descent direction at
-        # all.  Requiring the tolerance to be non-increasing within a solve
-        # keeps the adaptivity without that failure mode.
+        # Non-increasing within a solve: the residual rises over the first
+        # corrections, and the raw ratio would loosen to a non-descent direction.
         eta = min(eta, self._eta)
-        # ...and the paper's other safeguard, against *oversolving*: a linear
-        # solve accurate beyond what the nonlinear tolerance can use is pure
-        # cost (Eisenstat & Walker 1996, section 3; PETSc SNESKSPEW).  Without
-        # it the ratio drives the tolerance to 1e-8 on the finest beam, and a
-        # weakly preconditioned BiCGStab cannot reach that in 10,000
-        # iterations, so the increment is thrown away instead.
+        # Eisenstat & Walker's oversolving safeguard: no tighter than the
+        # nonlinear tolerance can use.
         if np.isfinite(threshold) and threshold > 0.0 and norm > 0.0:
             eta = max(eta, 0.5 * threshold / norm)
         return float(min(max(eta, 1e-12), self.forcing_max))
 
     def _ensure_solver(self, values: torch.Tensor) -> None:
-        """Keep the Krylov method matched to the tangent as the tangent changes.
+        """Match the Krylov method to the symmetry of the current tangent.
 
-        Symmetry is a property of the current matrix, not of the problem: a
-        follower load that switches on later, or a rate-dependent stiffness,
-        turns a symmetric tangent nonsymmetric part-way through a run.
-        Choosing once and never looking again leaves conjugate gradients
-        running on a matrix that no longer meets their assumptions, which the
-        negative-curvature test does not detect.  The test is one comparison
-        over the stored values, so it is repeated whenever a Newton solve
-        starts.
+        Rechecked for every matrix: a follower load or rate-dependent term can
+        make the tangent nonsymmetric part-way through a run.
         """
         if self._user_solver:
             return
@@ -386,11 +311,17 @@ class QuasiStaticSolver:
         if symmetric is self._symmetric and self.linear_solver is not None:
             return
         self._symmetric = symmetric
+        method = ConjugateGradient if symmetric else self._general_method()
         self._log(f"    tangent is {'symmetric' if symmetric else 'nonsymmetric'} "
                   f"(relative asymmetry {asymmetry/max(scale, 1e-300):.2e}); using "
-                  f"{'CG' if symmetric else 'BiCGStab'}")
-        self.linear_solver = (ConjugateGradient if symmetric else BiCGStab)(
-            BlockJacobiPreconditioner(), rtol=self.forcing_initial, max_iter=10000)
+                  f"{method.__name__}")
+        self.linear_solver = method(
+            self.preconditioner or BlockJacobiPreconditioner(),
+            rtol=self.forcing_initial, max_iter=self.max_krylov or 10000)
+
+    def _general_method(self):
+        """GMRES under multigrid, else BiCGStab (see the class docstring)."""
+        return GMRES if isinstance(self.preconditioner, SmoothedAggregationAMG) else BiCGStab
 
     def _newton(self, u: torch.Tensor, load_factor: float) -> Tuple[bool, torch.Tensor, dict]:
         problem = self.problem
@@ -404,6 +335,7 @@ class QuasiStaticSolver:
             return state["residual_norm"] / threshold
 
         history = [distance(info)]
+        response = self.border_response if self.border is not None else None
 
         for _ in range(self.max_newton):
             norm = info["residual_norm"]
@@ -411,62 +343,28 @@ class QuasiStaticSolver:
                 info["reason"] = ("non-finite residual" if not np.isfinite(norm)
                                   else "inverted element")
                 return False, u, info
-            if self._converged(norm, info):
+            balanced = self._converged(norm, info)
+            if balanced and (self.border is None or self.border.satisfied(u)):
                 return True, u, info
-            # PETSc's SNESSetDivergenceTolerance.  Nothing here tries to
-            # detect "converging too slowly": the residual legitimately *rises*
-            # over the first several corrections of a load increment, because
-            # a correct step develops internal forces far larger than the
-            # applied load it is balancing -- on the beam it climbs from
-            # 1.3e-3 to 1.4e-1 before falling to 1e-11.  Every monotone-progress
-            # test mistakes that for failure.  The iteration ceiling bounds the
-            # waste instead, and automatic incrementation keeps healthy
-            # increments well inside it.
+            # No stagnation test: the residual legitimately rises over the first
+            # corrections of an increment; max_newton bounds the waste.
             if history[-1] > self.divergence_tol * history[0]:
                 info["reason"] = "residual diverged"
                 return False, u, info
 
             values = self._tangent(values)
-            # Every matrix, not only the first of the solve: the tangent can
-            # lose symmetry between corrections -- a follower load or a
-            # rate-dependent term switching on part-way through -- and a method
-            # chosen for the first matrix is not justified for the rest.
             self._ensure_solver(values)
             A = problem.assembler.to_csr(values)
             rhs = problem.constraints.zero_constrained(R.clone())
 
             eta = self._forcing(norm, history, self._threshold(info))
             self._eta, self._previous_norm = eta, norm
-            self.linear_solver.rtol = eta
             self.linear_solver.preconditioner.update(problem.assembler, values)
-            res = self.linear_solver.solve(A, -rhs)
-            self._krylov_count += res.iterations
+            res = self._linear_solve(A, -rhs, eta)
             self._newton_count += 1
 
-            # Conjugate gradients is only valid while the tangent is positive
-            # definite, and active stress or a pressure load can take Newton
-            # through iterates where it is not.  The rule the reference codes
-            # use (Ratel: "GMRES for systems that are not SPD") is to solve
-            # such a system with a method that does not need definiteness --
-            # the exact Newton direction is what converges here, and a
-            # truncated or steepest-descent direction is not.  BiCGStab is
-            # that method for us.  CG stays the default for the next solve,
-            # since the tangent is usually definite again once equilibrium is
-            # near.
-            if res.truncated:
-                if self._indefinite is None:
-                    self._indefinite = BiCGStab(BlockJacobiPreconditioner(),
-                                                rtol=eta, max_iter=20000)
-                self._indefinite.rtol = eta
-                self._indefinite.preconditioner.update(problem.assembler, values)
-                res = self._indefinite.solve(A, -rhs)
-                self._krylov_count += res.iterations
-
-            # An *inexact* correction is worth taking, but only if it is
-            # actually useful.  Inexact-Newton methods bound the true relative
-            # linear residual below one; a solve that did no better than the
-            # zero vector is a breakdown, and retrying it just burns assemblies
-            # at an unchanged state.
+            # An inexact correction must beat the zero vector by linear_forcing;
+            # anything worse is a breakdown.
             relative = res.residual / norm if norm > 0.0 else float("inf")
             if not res.converged and not (np.isfinite(relative)
                                           and relative < self.linear_forcing):
@@ -474,51 +372,125 @@ class QuasiStaticSolver:
                 return False, u, info
 
             du = problem.constraints.zero_constrained(res.x)
+            move = dlam = None
+            if self.border is not None:
+                bordered = self._bordered(u, A, du, eta, response)
+                if bordered is None:
+                    info["reason"] = "linear solve gave no useful bordered correction"
+                    return False, u, info
+                du, dlam, response = bordered
+                # A line-search trial at alpha is (u, lam) + alpha (du, dlam).
+                move = lambda alpha: self.border.move(alpha * dlam)
             searching = self.line_search == "critical-point"
-            # G(0) = du . R.  Crisfield's search looks for the root of G and
-            # does not need G(0) < 0: on an indefinite tangent the exact
-            # Newton direction can have either sign and still be the step
-            # that converges.  A vanishing G(0) means the full step already
-            # sits at the energy stationary point along du, so there is
-            # nothing to search for.
+            # G(0) = du . R may have either sign on an indefinite tangent; the
+            # search only seeks G = 0.  G(0) = 0 means there is nothing to search.
             slope = float(torch.dot(du, rhs)) if searching else 0.0
             if not np.isfinite(slope):
                 info["reason"] = "non-finite residual"
                 return False, u, info
 
             alpha, trial = self._line_search(u, du, load_factor, norm, slope,
-                                             searching)
+                                             searching, move)
             if trial is None:
                 info["reason"] = ("line search could not reduce the residual"
                                   if searching else "invalid Newton trial")
                 return False, u, info
             u = u + alpha*du
+            if dlam is not None:
+                self.border.commit(alpha * dlam)
+            # The accepted probe already measured the force balance here; if it
+            # converged, skip assembling a tangent that would never be solved.
+            if (self._converged(trial[1]["residual_norm"], trial[1])
+                    and (self.border is None or self.border.satisfied(u))):
+                return True, u, trial[1]
+            # Free this matrix before the next assembly, to lower peak memory.
+            A = values = None
             R, values, raw = self._system(u, load_factor, tangent=True)
             info = raw.resolve()
             history.append(distance(info))
 
-        done = self._converged(info["residual_norm"], info)
+        done = (self._converged(info["residual_norm"], info)
+                and (self.border is None or self.border.satisfied(u)))
         if not done:
             info["reason"] = f"no convergence in {self.max_newton} Newton steps"
         return done, u, info
 
-    def _line_search(self, u, du, load_factor, norm, slope, searching):
+    def _linear_solve(self, A, b, eta):
+        """Solve ``A x = b`` to relative tolerance ``eta`` with the current Krylov method.
+
+        If CG stops on an indefinite tangent (``res.truncated``), the system is
+        re-solved by :meth:`_general_method` with the same preconditioner; CG
+        stays the default for the next solve.
+        """
+        self.linear_solver.rtol = eta
+        res = self.linear_solver.solve(A, b)
+        self._krylov_count += res.iterations
+        if res.truncated:
+            if self._indefinite is None:
+                self._indefinite = self._general_method()(
+                    self.linear_solver.preconditioner, rtol=eta,
+                    max_iter=self.max_krylov or 20000)
+            self._indefinite.preconditioner = self.linear_solver.preconditioner
+            self._indefinite.rtol = eta
+            res = self._indefinite.solve(A, b)
+            self._krylov_count += res.iterations
+        return res
+
+    def _bordered(self, u, A, du, eta, response=None):
+        """The Newton correction of the system bordered by :attr:`border`.
+
+        The border adds ``k`` unknowns ``lam`` (e.g. cavity pressures) with
+        equations ``g(u, lam) = 0`` (e.g. cavity volumes)::
+
+            K du + B dlam = -R          B = dR/dlam
+            G du + D dlam = -g          G = dg/du,  D = dg/dlam
+
+        With ``du = K^-1 (-R)`` given, the ``k x k`` Schur complement
+        ``(D - G K^-1 B) dlam = -g - G du`` needs one solve per border unknown;
+        then ``du += -K^-1 B dlam``.  ``K^-1 B`` is cached in
+        :attr:`border_response` and reused across solves: only the coupling of
+        the correction depends on it, so a stale one costs a few corrections,
+        not accuracy.  Nothing is committed here.  Returns
+        ``(du, dlam, response)``, or ``None`` if a solve gave no useful correction.
+        """
+        border, problem = self.border, self.problem
+        B = border.load(u)                                   # (k, n)
+        G = border.gradient(u)                               # (k, n)
+        g = border.residual(u)                               # (k,)
+        if response is None:
+            columns = []
+            for j in range(B.shape[0]):
+                load = problem.constraints.zero_constrained(B[j].clone())
+                scale = float(torch.linalg.vector_norm(load))
+                res = self._linear_solve(A, -load, eta)
+                if not res.converged and not (scale > 0.0
+                                              and res.residual / scale < self.linear_forcing):
+                    return None
+                columns.append(problem.constraints.zero_constrained(res.x))
+            response = torch.stack(columns)                  # (k, n): -K^-1 B
+            self.border_response = response
+        W = response
+        schur = (G @ W.T).cpu().numpy() + border.slope()
+        dlam = border.limit(np.linalg.solve(schur, -g - (G @ du).cpu().numpy()))
+        step = torch.as_tensor(dlam, dtype=du.dtype, device=du.device)
+        return du + W.T @ step, dlam, response
+
+    def _line_search(self, u, du, load_factor, norm, slope, searching, move=None):
         """Crisfield's line search on the energy slope; returns ``(alpha, trial)``.
 
-        ``slope`` is ``G(0) = du . R(u)``, negative for a descent direction.
-        The search looks for ``G(alpha) = 0`` by secant iteration, accepting as
-        soon as ``|G|`` has fallen to ``line_search_beta`` of its initial value
-        -- usually at the full step, which is what keeps Newton quadratic.
-
-        Using ``|R|`` as the merit instead would reject the full step whenever
-        the internal forces grow faster than the applied load, which is the
-        normal situation early in a load step.  See the class docstring.
+        ``slope`` is ``G(0) = du . R(u)``.  Secant iteration on ``G(alpha) = 0``,
+        accepting once ``|G|`` falls to ``line_search_beta`` of ``|G(0)|`` --
+        usually at the full step, which keeps Newton quadratic.
         """
         if not searching or slope == 0.0:
+            if move is not None:
+                move(1.0)
             return 1.0, self._probe(u + du, load_factor)
 
         alpha, best = 1.0, None
         for _ in range(self.max_backtrack):
+            if move is not None:            # the bordered unknowns share the step
+                move(alpha)
             trial = self._probe(u + alpha*du, load_factor)
             if trial is None:                       # outside the domain
                 alpha *= 0.5
@@ -541,9 +513,7 @@ class QuasiStaticSolver:
             alpha = min(max(nxt, 0.1*alpha), self.max_alpha)
             if alpha < self.min_alpha:
                 break
-        # No root found within the budget: take the best admissible trial we
-        # saw.  Crisfield treats the search as an improvement, not a
-        # requirement -- refusing to move at all is the worse failure.
+        # No root within budget: take the best admissible trial (Crisfield).
         if best is not None:
             return best[1], best[2]
         return None, None
@@ -553,11 +523,9 @@ class QuasiStaticSolver:
                     ) -> Tuple[bool, torch.Tensor, dict]:
         """One load level: Uzawa updates around Newton, with full rollback.
 
-        A step succeeds only if Newton converged *and* the incompressibility
-        constraint holds at that converged state -- the constraint is therefore
-        rechecked after the last Newton solve, not merely before it.  Any other
-        outcome restores both the displacement and the multiplier field, so the
-        continuation loop can retry a smaller step from the state it accepted.
+        Succeeds only if Newton converged and the volume constraint holds at
+        the converged state; otherwise displacement and multipliers are
+        restored and the preconditioner is marked for rebuild.
         """
         problem = self.problem
         u_backup = u.clone()
@@ -572,9 +540,7 @@ class QuasiStaticSolver:
             before = self._newton_count
             ok, u, info = self._newton(u, load_factor)
             if first_round is None:
-                # The first multiplier round measures how nonlinear the load
-                # increment itself is; later rounds only re-solve for an
-                # updated multiplier and say nothing about the increment.
+                # Only the first round measures how nonlinear the increment is.
                 first_round = self._newton_count - before
                 info["step_newton"] = first_round
             if not ok:
@@ -590,18 +556,25 @@ class QuasiStaticSolver:
 
         if p_bar_backup is not None:
             problem.p_bar.copy_(p_bar_backup)
+        self._discard_preconditioner()
         return False, u_backup, info
 
-    def _predict(self, u, increment, dlam, dlam_done, load_factor):
-        """Start the increment from a linear extrapolation of the last one.
+    def _discard_preconditioner(self) -> None:
+        """Have the preconditioner rebuilt before the next linear solve.
 
-        Abaqus extrapolates the previous increment into the next one by
-        default, and for the same reason: restarting Newton from the old
-        converged state throws away everything the previous increment learned,
-        and on a stiffening material that costs the corrections that keep the
-        iteration inside its quadratic regime.  The extrapolation is scaled by
-        the ratio of load increments, and is discarded if it lands outside the
-        admissible region -- a predictor is only ever a guess.
+        A kept preconditioner (``refresh_interval > 1``) would otherwise
+        describe the tangent of a rejected iterate.
+        """
+        preconditioner = (self.linear_solver.preconditioner if self.linear_solver is not None
+                          else self.preconditioner)
+        refresh = getattr(preconditioner, "force_refresh", None)
+        if refresh is not None:
+            refresh()
+
+    def _predict(self, u, increment, dlam, dlam_done, load_factor):
+        """Start the increment from a linear extrapolation of the last (Abaqus).
+
+        Scaled by the ratio of load increments; discarded if inadmissible.
         """
         if not (self.extrapolate and increment is not None and dlam_done):
             return u.clone()
@@ -615,7 +588,7 @@ class QuasiStaticSolver:
     def solve(self, u: Optional[torch.Tensor] = None) -> Tuple[torch.Tensor, SolveReport]:
         """Ramp the load from zero to full and return ``(u, report)``."""
         problem = self.problem
-        # Scoped to this solve, so a refinement study reports per-mesh peaks.
+        # Peak memory is reported per solve.
         cuda = problem.device.type == "cuda"
         if cuda:
             torch.cuda.reset_peak_memory_stats(problem.device)
@@ -655,14 +628,7 @@ class QuasiStaticSolver:
                           f"newton = {used:3d}  "
                           f"mixed constraint = {info.get('volume_error', float('nan')):.2e}  "
                           f"min J = {info['min_J']:.6f}")
-                # FEBio's automatic time stepper (FETimeStepController::
-                # AutoTimeStep), verbatim: the increment moves toward its
-                # ceiling by at most 20% of the remaining gap when the last one
-                # was easier than ``optimal_newton`` corrections, and eases off
-                # in proportion when it was harder.  It is self-limiting -- an
-                # increment that took exactly the optimum leaves the size alone
-                # -- so it cannot produce the periodic overshoot that growing
-                # after every success does.
+                # FEBio's FETimeStepController::AutoTimeStep (see the class docstring).
                 scale = (self.optimal_newton / max(used, 1)) ** 0.5
                 if scale >= 1.0:
                     dlam = dlam + (self.max_load_step - dlam) * min(0.20, scale - 1.0)
@@ -676,10 +642,7 @@ class QuasiStaticSolver:
                 why = info.get("reason", "unknown")
                 cutbacks[why] = cutbacks.get(why, 0) + 1
                 attempts += 1
-                # Abaqus *CONTROLS: a quarter for a domain failure or
-                # divergence (D_f), a half for an iteration limit or a line
-                # search that ran out (D_c); at most I_A = 5 attempts at one
-                # load level, which FEBio's max_retries agrees on.
+                # Abaqus *CONTROLS: D_f = 0.25 on domain failure or divergence, else D_c = 0.5.
                 domain = why in ("residual diverged", "non-finite residual",
                                  "inverted element", "invalid Newton trial")
                 dlam *= 0.25 if domain else 0.5
@@ -716,39 +679,33 @@ class QuasiStaticSolver:
 
 
 class DynamicSolver(QuasiStaticSolver):
-    r"""Elastodynamics by the generalized-alpha method.
+    r"""Elastodynamics by the generalized-alpha method (Chung & Hulbert 1993).
 
-    Chung & Hulbert (1993).  The unknown of each step is the end-of-step
-    displacement; acceleration and velocity follow from the Newmark relations,
-    and the balance is imposed at the intermediate states
-    :math:`t_{n+1-\alpha_f}`, which is what lets the scheme damp the
-    unresolved high frequencies of a stiff mesh without damping the physical
-    motion.  ``rho_infinity`` is the spectral radius at infinite frequency:
-    ``1`` is the undamped trapezoidal rule, ``0.5`` -- the default, and what
-    the cardiac benchmarks use -- damps aggressively, ``0`` maximally.
-
-    Everything except the residual comes from :class:`QuasiStaticSolver`: the
-    energy-slope line search, the adaptive forcing term, the Krylov choice and
-    the cutback rules all apply per time step.  A step that fails is retried as
-    two half steps rather than abandoned, so a difficult moment costs
-    resolution there and nowhere else.
-
-    Loads that vary are given as schedules -- a callable pressure or active
-    tension -- and are evaluated at the intermediate time of each step.  A
-    constant load stays constant: physical time is not a continuation factor,
-    so nothing here ramps with the clock.  Prescribed displacements are applied
-    at their full value.
+    The unknown is the end-of-step displacement; velocity and acceleration
+    follow from the Newmark relations, and the balance is imposed at
+    :math:`t_{n+1-\alpha_f}` to damp unresolved high frequencies.  Line search,
+    forcing, Krylov choice and cutbacks come from :class:`QuasiStaticSolver`;
+    a failed step is retried as two half steps.  Varying loads are schedules
+    evaluated at the intermediate time; nothing ramps with the clock, and
+    prescribed displacements are applied at full value.
 
     Parameters
     ----------
     dt:
         Time step.
     rho_infinity:
-        Numerical damping of the highest resolved frequency, in ``[0, 1]``.
+        Spectral radius at infinite frequency, in ``[0, 1]``: 1 is undamped
+        (trapezoidal), 0.5 the default, 0 maximal damping.
+    predictor:
+        Start each step's Newton iteration from the constant-acceleration
+        prediction :math:`u_n + \Delta t\,v_n + \tfrac12\Delta t^2 a_n` (kept only if
+        admissible) instead of :math:`u_n`, whose implied acceleration
+        :math:`-v_n/(\beta\Delta t)` is far from the solution while the body
+        moves.  It changes only the starting point, not the converged step.
     """
 
     def __init__(self, problem, dt: float, rho_infinity: float = 0.5,
-                 **options) -> None:
+                 predictor: bool = False, **options) -> None:
         if problem.mass is None:
             raise ValueError("dynamics needs the mass matrix: build the problem "
                              "with a nonzero density")
@@ -758,6 +715,7 @@ class DynamicSolver(QuasiStaticSolver):
         if not 0.0 <= rho_infinity <= 1.0:
             raise ValueError(f"rho_infinity must lie in [0, 1], got {rho_infinity}")
         self.dt = float(dt)
+        self.predictor = bool(predictor)
         rho = float(rho_infinity)
         self.alpha_m = (2.0*rho - 1.0)/(rho + 1.0)
         self.alpha_f = rho/(rho + 1.0)
@@ -785,8 +743,7 @@ class DynamicSolver(QuasiStaticSolver):
         if tangent:
             values = ((1.0 - af)*values
                       + ((1.0 - am)/(self.beta*self._dt**2))*self.problem.mass)
-        # The residual and its scale must both count the inertia, or the
-        # convergence test measures a force the step is not balancing.
+        # Both the residual and its scale must count the inertia.
         info = replace(
             info, residual_norm=self.problem.constraints.free_norm(R),
             internal_norm=torch.maximum(info.internal_norm,
@@ -799,13 +756,8 @@ class DynamicSolver(QuasiStaticSolver):
         """March from ``t = 0`` to ``t_end``.
 
         ``u`` and ``velocity`` are the initial conditions; the initial
-        acceleration is not assumed but solved from ``M a = -R(u, v)``, since
-        a body released away from equilibrium accelerates from the first
-        instant and starting it at rest would misplace the whole history.
-
-        ``observer(t, u, v, a)`` is called after each accepted step, which is
-        how a time history is recorded without the solver knowing what is
-        being measured.
+        acceleration is solved from ``M a = -R(u, v)``.
+        ``observer(t, u, v, a)`` is called after each accepted step.
         """
         problem = self.problem
         cuda = problem.device.type == "cuda"
@@ -822,8 +774,7 @@ class DynamicSolver(QuasiStaticSolver):
             observer(0.0, self._u, self._v, self._a)
 
         t, steps, info = 0.0, 0, {"min_J": float("nan")}
-        # The initial state counts: a body released from a compressed
-        # configuration is at its worst before the first step is taken.
+        # The initial state counts: a body released compressed is worst at t = 0.
         worst, worst_at = float(problem.jacobians(self._u).amin()), 0.0
         while t < t_end - 1e-12:
             dt = min(self.dt, t_end - t)
@@ -846,10 +797,8 @@ class DynamicSolver(QuasiStaticSolver):
             if observer is not None:
                 observer(t, self._u, self._v, self._a)
 
-        # The residual of the last accepted step, not a fresh evaluation: the
-        # state has already advanced, so recomputing here would difference the
-        # converged displacement against itself and report a spurious
-        # acceleration -- and with it a residual the solve never had.
+        # Report the last accepted step's residual: re-evaluating at the
+        # advanced state would see a spurious acceleration.
         volume = problem.volume_diagnostics(self._u)
         if cuda:
             torch.cuda.synchronize(problem.device)
@@ -870,12 +819,8 @@ class DynamicSolver(QuasiStaticSolver):
     def _initial_state(self, u, velocity):
         """Initial displacement and velocity, checked against the boundary.
 
-        A degree of freedom held fixed for all time has a prescribed
-        displacement and therefore no velocity.  Initial data saying otherwise
-        describes a different problem from the one the boundary conditions
-        state, and every later step inherits the contradiction, so it is
-        rejected here rather than quietly overwritten.  Omitted data is
-        initialised to satisfy the boundary.
+        Data contradicting the Dirichlet conditions is rejected, not
+        overwritten; omitted data satisfies the boundary.
         """
         problem = self.problem
         zero = torch.zeros(problem.n_dofs, dtype=problem.dtype,
@@ -899,12 +844,10 @@ class DynamicSolver(QuasiStaticSolver):
         return u, v
 
     def _initial_acceleration(self) -> torch.Tensor:
-        """Solve ``M a = -R(u, v)`` at ``t = 0``, on the free degrees of freedom.
+        """Solve ``M a = -R(u, v)`` at ``t = 0`` on the free degrees of freedom.
 
-        The elimination has to happen *before* the solve.  Solving the whole
-        mass system and zeroing the constrained accelerations afterwards is not
-        the same problem: the constrained columns still couple into the free
-        equations, so every free acceleration comes out wrong.
+        Constraints are eliminated before the solve: zeroing constrained
+        accelerations afterwards leaves their columns coupled into the free rows.
         """
         problem = self.problem
         R = problem.evaluate(self._u, 1.0, tangent=False, velocity=self._v,
@@ -913,8 +856,7 @@ class DynamicSolver(QuasiStaticSolver):
         if not bool(rhs.any()):
             return torch.zeros_like(rhs)
 
-        # A copy: the physical mass matrix is still needed, unconstrained, by
-        # the inertia term of every step.
+        # A copy: the inertia term needs the unconstrained mass.
         mass = problem.mass.clone()
         problem.assembler.apply_constraints(mass)
         solver = ConjugateGradient(BlockJacobiPreconditioner(), rtol=1e-10,
@@ -929,11 +871,8 @@ class DynamicSolver(QuasiStaticSolver):
     def _advance(self, t: float, dt: float) -> Tuple[bool, dict]:
         """One step of size ``dt``; on success the state is advanced.
 
-        Generalized-alpha balances forces at an *intermediate* state, so that
-        state being admissible says nothing about the end state that actually
-        gets committed -- a step can converge on an intermediate configuration
-        with positive Jacobians and still end on an inverted one.  The end
-        state is therefore checked on its own before it is accepted.
+        The balance holds at an intermediate state, so the end state is
+        checked for inversion separately before it is committed.
         """
         problem = self.problem
         self._dt = dt
@@ -941,7 +880,12 @@ class DynamicSolver(QuasiStaticSolver):
         p_bar = problem.p_bar
         p_bar_backup = None if p_bar is None else p_bar.clone()
 
-        ok, u, info = self._solve_step(self._u.clone(), 1.0)
+        start = self._u.clone()
+        if self.predictor:
+            guess = problem.apply_dirichlet(self._u + dt*self._v + (0.5*dt*dt)*self._a, 1.0)
+            if self._probe(guess, 1.0) is not None:
+                start = guess
+        ok, u, info = self._solve_step(start, 1.0)
         if not ok:
             return False, info
 

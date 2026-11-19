@@ -19,6 +19,16 @@ and
     S_11 = S_11^passive + Ta + Ka (lambda - lambda_ref),
     dS_11/dE_11 = dS_11^passive/dE_11 + Ka / lambda,
 
+for the default second-Piola stress convention. ``stress_measure="pk1"``
+instead implements the first-Piola active tension in Regazzoni and Quarteroni
+eq. (3): ``P_a = (Ta + Ka delta_lambda) F f / lambda tensor f``. Its
+second-Piola component is the stabilized tension divided by ``lambda``.
+``stress_measure="kirchhoff"`` treats the tension as the fibre Kirchhoff
+stress, ``S_a = Ta (f.C f)^-1 f tensor f`` (the Cauchy fibre stress when
+J = 1), as in Augustin et al., CMAME 386 (2021) 114092, eq. (9);
+its second-Piola component is divided by
+``lambda^2``.
+
 which is the only entry the active part touches.  Nothing in
 ``torchcor.mechanics`` is changed; this is an ordinary
 :class:`~torchcor.mechanics.material.HyperelasticMaterial` composed with a
@@ -41,24 +51,35 @@ class StabilizedActiveStressMaterial(HyperelasticMaterial):
     ``ramp`` scales the whole active contribution by the load factor during
     continuation, tension and stabilization together, so the converged
     full-load problem is unchanged.
+
+    ``stress_measure="pk2"`` preserves the original convention, interpreting
+    the stabilized tension as the second-Piola fibre component. ``"pk1"``
+    interprets it as the first-Piola fibre traction magnitude, as in the
+    published stabilized scheme. The latter divides the second-Piola active
+    component by the current fibre stretch. ``"kirchhoff"`` interprets it as
+    the fibre Kirchhoff stress and divides by the squared stretch.
     """
 
     def __init__(self, passive, tension, stiffness, reference_stretch, *,
-                 ramp: bool = False):
+                 ramp: bool = False, stress_measure="pk2"):
+        if stress_measure not in ("pk2", "pk1", "kirchhoff"):
+            raise ValueError("stress_measure must be 'pk2', 'pk1' or 'kirchhoff'")
         self.passive = passive
         self.tension = tension
         self.stiffness = stiffness
         self.reference_stretch = reference_stretch
         self.ramp = bool(ramp)
+        self.stress_measure = stress_measure
         self.scale = 1.0
 
     def __repr__(self):                       # pragma: no cover - cosmetic
         return (f"StabilizedActiveStressMaterial({self.passive!r}, "
-                f"ramp={self.ramp})")
+                f"ramp={self.ramp}, stress_measure={self.stress_measure!r})")
 
     def _like(self, passive, tension, stiffness, reference):
         new = StabilizedActiveStressMaterial(passive, tension, stiffness,
-                                             reference, ramp=self.ramp)
+                                             reference, ramp=self.ramp,
+                                             stress_measure=self.stress_measure)
         new.scale = self.scale
         return new
 
@@ -112,16 +133,30 @@ class StabilizedActiveStressMaterial(HyperelasticMaterial):
 
     def stress(self, E):
         S = self.passive.stress(E).clone()
-        active, _, _ = self._active(E)
+        active, _, lam = self._active(E)
+        if self.stress_measure == "pk1":
+            active = active / lam
+        elif self.stress_measure == "kirchhoff":
+            active = active / lam.square()
         S[..., 0, 0] = S[..., 0, 0] + active
         return S
 
     def stress_and_tangent(self, E):
         S, D = self.passive.stress_and_tangent(E)
         active, Ka, lam = self._active(E)
+        if self.stress_measure == "pk1":
+            # d[(Ta + Ka (lambda - reference))/lambda]/dE_11,
+            # with dlambda/dE_11 = 1/lambda.
+            derivative = Ka / lam.square() - active / lam.pow(3)
+            active = active / lam
+        elif self.stress_measure == "kirchhoff":
+            # d[(Ta + Ka (lambda - reference))/lambda^2]/dE_11.
+            derivative = Ka / lam.pow(3) - 2.0 * active / lam.pow(4)
+            active = active / lam.square()
+        else:
+            derivative = Ka / lam
         S = S.clone()
         S[..., 0, 0] = S[..., 0, 0] + active
         D = D.clone()
-        # d(Ka (lambda - lambda_ref))/dE_11 = Ka dlambda/dE_11 = Ka / lambda.
-        D[..., 0, 0, 0, 0] = D[..., 0, 0, 0, 0] + Ka / lam
+        D[..., 0, 0, 0, 0] = D[..., 0, 0, 0, 0] + derivative
         return S, D

@@ -1,24 +1,23 @@
-"""Cardiac mechanics for torchcor: GPU finite-strain hyperelasticity.
+"""Cardiac mechanics for TorchCor: GPU finite-strain hyperelasticity.
 
-The package is organised by responsibility, and things are imported from the
-module they belong to rather than from one flat namespace -- so an import says
-where a class comes from, and each module can be read on its own:
+Import each class from the module it belongs to:
 
-=================================  ============================================
-``torchcor.mechanics.mesh``        Mesh geometry, connectivity, surface sets,
-                                   point interpolation
-``torchcor.mechanics.elements``    Shape functions and integration rules
-``torchcor.mechanics.material``    Constitutive laws, fibre frames, active stress
-``torchcor.mechanics.boundary``    Prescribed displacements and applied loads
-``torchcor.mechanics.assembly``    Global residual and tangent
-``torchcor.mechanics.linear``      Krylov solvers and preconditioners
-``torchcor.mechanics.solver``      Load stepping, Newton, convergence, recovery
-``torchcor.mechanics.visualisation``  VTK output and figures
-``torchcor.mechanics.simulator``   :class:`Mechanics`, the high-level entry point
-=================================  ============================================
+=====================================  ==================================================
+``torchcor.mechanics.mesh``            Geometry, surfaces, point location, cavity volumes
+``torchcor.mechanics.elements``        Shape functions and integration rules
+``torchcor.mechanics.material``        Constitutive laws, fibre frames, active stress
+``torchcor.mechanics.boundary``        Prescribed displacements and applied loads
+``torchcor.mechanics.assembly``        Global residual and tangent
+``torchcor.mechanics.linear``          Krylov solvers
+``torchcor.mechanics.preconditioner``  Jacobi, block Jacobi, algebraic multigrid
+``torchcor.mechanics.solver``          Load stepping, Newton, convergence, recovery
+``torchcor.mechanics.dynamics``        First-order generalized-alpha integration
+``torchcor.mechanics.unloading``       Stress-free reference (inverse elastostatics)
+``torchcor.mechanics.visualisation``   VTK and PNG output
+``torchcor.mechanics.simulator``       :class:`Mechanics`, the high-level entry point
+=====================================  ==================================================
 
-Only the entry point is re-exported here, mirroring how the electrophysiology
-side is used::
+:class:`Mechanics` and :class:`FirstOrderDynamicSolver` are re-exported here::
 
     from torchcor.mechanics import Mechanics
     from torchcor.mechanics.mesh import StructuredBoxMesh
@@ -32,17 +31,11 @@ side is used::
         DirichletBC.on_surface(mesh, "x-"),
         FollowerPressure.on_surface(mesh, "z-", 0.004)])
     u = sim.solve()
-
-The submodules are imported here too, so ``torchcor.mechanics.mesh`` and
-friends are available after a plain ``import torchcor.mechanics``.
 """
 
 import warnings
 
-# Every sparse matrix in this package is CSR -- the assembly, the Krylov
-# solvers and the benchmark's Laplace solve all build one -- so PyTorch's
-# beta-status notice fires from several places and says nothing a reader of
-# this code can act on. Silenced here, once, rather than at each call site.
+# All sparse matrices here are CSR; silence PyTorch's beta notice once.
 warnings.filterwarnings(
     "ignore", category=UserWarning,
     message="Sparse CSR tensor support is in beta state")
@@ -56,12 +49,16 @@ from torchcor.mechanics import (
     mesh,
     simulator,
     solver,
+    dynamics,
+    unloading,
     visualisation,
 )
 from torchcor.mechanics.simulator import Mechanics
+from torchcor.mechanics.dynamics import FirstOrderDynamicSolver
 
 __all__ = [
     "Mechanics",
+    "FirstOrderDynamicSolver",
     "assembly",
     "boundary",
     "elements",
@@ -70,5 +67,7 @@ __all__ = [
     "mesh",
     "simulator",
     "solver",
+    "dynamics",
+    "unloading",
     "visualisation",
 ]

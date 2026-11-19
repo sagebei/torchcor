@@ -1,4 +1,4 @@
-"""Stepping electrophysiology, contraction and mechanics together.
+"""Electrophysiology to contraction to mechanics, and stretch back.
 
 Three pieces, each doing one thing:
 
@@ -15,21 +15,21 @@ Three pieces, each doing one thing:
 
 The coupling is one-way from the electrophysiology: calcium drives contraction,
 contraction drives deformation, deformation returns a stretch.  Nothing here
-feeds mechanics back into the electrophysiology.
+feeds mechanics back into the electrophysiology.  A heart whose cavities are
+coupled to a circulation is :mod:`torchcor.electromechanics.heart`.
 
-A contraction model is anything with ``step(calcium, stretch, stretch_rate,
-dt) -> tension``, ``tension(stretch)``, ``checkpoint()`` and ``restore(state)``;
-:class:`~torchcor.electromechanics.land.Land2017` is one, and nothing in this
+A contraction model is anything with ``step(calcium, stretch, dlam_dt, dt)
+-> tension``, ``tension(stretch)``, ``checkpoint()`` and ``restore(state)``;
+:class:`~torchcor.electromechanics.land.LandModel` is one, and nothing in this
 module is specific to it.
 
-**The coupling scheme is explicit and its stability is not established.**  The
-stretch applied over an interval comes from the tension at the interval's
-start, which is the ordinary staggered scheme, first order in the interval.  On
-a homogeneous verification it is accurate and first-order convergent while the
-deformation is small, and loses stability once the stretch moves quickly --
-refining the interval makes that worse, not better.  See
-``benchmark.verification``.  An iterated predictor-corrector, for which
-``checkpoint``/``restore`` exist, is the usual remedy and is not implemented.
+Contraction and mechanics advance in a staggered sequence. Prescribed tension
+alone can make this sequence unstable when contraction responds strongly to
+stretch. :class:`~torchcor.electromechanics.material.StabilizedActiveStressMaterial`
+and :meth:`ActiveStressCoupling.set_active_fields` also pass the active
+stiffness and reference stretch to mechanics, implementing the published
+stabilized scheme. Time-step accuracy and stability still need checking for
+the chosen model, geometry and parameters.
 """
 
 import torch
@@ -59,6 +59,17 @@ class HeldStretch:
         self._t0 = 0.0
         self._t1 = 0.0
 
+    def hold(self, value):
+        """Hold ``value``, unchanging, until the next :meth:`advance`.
+
+        For a start that is already stretched -- a heart inflated to its
+        end-diastolic pressure, say -- rather than at ``lambda = 1``.
+        """
+        self.value = value.clone()
+        self._from = self.value.clone()
+        self.rate = torch.zeros_like(self.value)
+        self._t0 = self._t1 = 0.0
+
     def advance(self, target, now, interval):
         """Head for ``target`` over ``interval`` milliseconds, starting at ``now``."""
         self._from = self.value.clone()
@@ -81,16 +92,21 @@ class ActiveTensionDriver:
     hands over ``(t, vm, calcium)`` and the time step comes from consecutive
     timestamps, so it cannot disagree with the solver about dt.
 
-    ``stretch`` supplies the fibre stretch and its rate together, because the
-    two have to be consistent:
+    ``stretch`` supplies the fibre stretch:
 
-    * ``None`` -- isometric, ``lambda = 1`` and ``dlambda/dt = 0``;
-    * a number -- that fixed stretch, zero rate;
+    * ``None`` -- isometric, ``lambda = 1``;
+    * a number -- that fixed stretch;
     * anything with ``at(t)`` returning ``(lambda, dlambda/dt)``, which is what
       :class:`HeldStretch` provides for a mechanics coupling.
 
-    A bare callable is deliberately refused: it would leave the driver to
-    difference stretches itself, over the wrong interval.
+    The stretch rate of each step is the change in stretch over the step
+    divided by its length.  That is exact for the straight lines HeldStretch
+    draws, including the step that ends a mechanics interval, where the rate
+    ``at(t)`` reports is already zero and was lost.
+
+    A bare callable is deliberately refused: a stretch that jumps at each
+    mechanics solve, rather than ramping as HeldStretch does, would give a
+    rate hundreds of times too large on the step where it jumps.
 
     ``record_every`` in milliseconds keeps tension and calcium on the device;
     ``None`` records nothing, which is the point of a callback.  The solver
@@ -112,24 +128,24 @@ class ActiveTensionDriver:
 
     def _stretch_at(self, t):
         if self.stretch is None:
-            ones = torch.ones_like(self._shape_like)
-            return ones, torch.zeros_like(ones)
+            return torch.ones_like(self._shape_like)
         if hasattr(self.stretch, "at"):
-            return self.stretch.at(t)
-        value = torch.as_tensor(self.stretch, device=self.model.device,
-                                dtype=self.model.dtype).expand_as(self._shape_like)
-        return value, torch.zeros_like(value)
+            return self.stretch.at(t)[0]
+        return torch.as_tensor(self.stretch, device=self.model.device,
+                               dtype=self.model.dtype).expand_as(self._shape_like)
 
     def __call__(self, t, vm, calcium):
-        lam, rate = self._stretch_at(t)
+        lam = self._stretch_at(t).clone()
         if self._t is None:                       # the initial sample: no step yet
-            self._t = t
+            self._t, self._lam = t, lam
             self.tension = self.model.tension(lam)
             self._next_record = t
             self._record(t, calcium)
             return
-        self.tension = self.model.step(calcium, lam, rate, t - self._t)
-        self._t = t
+        dt = t - self._t
+        rate = (lam - self._lam) / dt             # over this step, end to end
+        self.tension = self.model.step(calcium, lam, rate, dt)
+        self._t, self._lam = t, lam
         self._record(t, calcium)
 
     def _record(self, t, calcium):
@@ -173,16 +189,25 @@ class ActiveStressCoupling:
     stress_scale:
         Multiplies the tension on its way into the material, for the common
         case of a contraction model in kilopascal and a material in pascal.
-        The tension enters as the fibre-fibre component of the *second
-        Piola-Kirchhoff* stress, which is a modelling convention: reading it as
-        a Cauchy tension instead would need ``J lambda^-2`` as well.
+        The material selects the stress convention: active laws default to
+        the second-Piola fibre component, while a stabilized material can
+        explicitly select the first-Piola traction magnitude with ``pk1``.
     load_steps:
-        Continuation attempts, tried in order until one converges.
+        Continuation attempts, tried in order until one converges.  From a
+        warm start, ``1`` -- the full load at once -- is usually enough.
+    active:
+        Which cells contract, a boolean ``(n_cells,)`` mask.  The rest -- valves
+        and vessels in a heart -- get no active tension or stiffness, even where
+        they share nodes with muscle.  ``None`` means every cell.
+    solver_options:
+        For :class:`~torchcor.mechanics.solver.QuasiStaticSolver`, e.g. a
+        ``preconditioner``, which a large mesh needs, or ``newton_rtol``.
     """
 
     def __init__(self, problem, mesh, fibre, tension, *, connectivity=None,
                  n_nodes=None, stress_scale=1.0, load_steps=(4, 16, 64),
-                 newton_atol=1e-9, stiffness=None, reference_stretch=None):
+                 newton_atol=1e-9, stiffness=None, reference_stretch=None,
+                 active=None, **solver_options):
         from torchcor.electromechanics.transfer import (
             CellDeformation, CellToNode, NodeToCell, fibre_stretch)
         self._fibre_stretch = fibre_stretch
@@ -203,28 +228,45 @@ class ActiveStressCoupling:
         # when the material is a StabilizedActiveStressMaterial.
         self.stiffness = stiffness
         self.reference_stretch = reference_stretch
+        self.active = None if active is None else active.reshape(-1, 1)
+        self.solver_options = solver_options
+        # A circulation pressure iteration revisits this same problem many
+        # times.  Keep the Krylov work buffers and its optional CUDA graph,
+        # rather than constructing them again for each trial pressure.
+        self._solvers = {}
         self.displacement = None
         self.report = None
 
     def solve(self, tension_nodal, clamp_negative=False, stiffness_nodal=None,
-              reference_stretch_nodal=None):
+              reference_stretch_nodal=None, return_stretch=True,
+              reference_stretch_cell=None):
         """Solve for the deformation and return the nodal fibre stretch.
 
         Raises when no continuation converges: a coupled trajectory that
         carries on from a failed mechanics step is not a solution of anything.
+        ``return_stretch=False`` skips the field transfer and returns ``None``;
+        a circulation pressure iteration only needs the committed displacement
+        to measure cavity volumes.  Call :meth:`stretch` after its final trial.
+        ``reference_stretch_cell`` supplies the exact accepted cell stretch
+        for stabilization, avoiding a cell/node/cell projection of that field.
         """
         from torchcor.mechanics.solver import QuasiStaticSolver
-        cell = self.to_cells(tension_nodal)
-        self.tension.copy_((cell.clamp_min(0.0) if clamp_negative else cell)
-                           * self.stress_scale)
-        if stiffness_nodal is not None:
-            self.stiffness.copy_(self.to_cells(stiffness_nodal) * self.stress_scale)
-        if reference_stretch_nodal is not None:
-            self.reference_stretch.copy_(self.to_cells(reference_stretch_nodal))
+        self.set_active_fields(tension_nodal, clamp_negative=clamp_negative,
+                               stiffness_nodal=stiffness_nodal,
+                               reference_stretch_nodal=reference_stretch_nodal,
+                               reference_stretch_cell=reference_stretch_cell)
         for steps in self.load_steps:
-            u, report = QuasiStaticSolver(
-                self.problem, load_steps=steps, verbose=False,
-                newton_atol=self.newton_atol).solve(u=self.displacement)
+            solver = self._solvers.get(steps)
+            if solver is None or solver.problem is not self.problem:
+                solver = QuasiStaticSolver(
+                    self.problem, load_steps=steps, verbose=False,
+                    newton_atol=self.newton_atol, **self.solver_options)
+                self._solvers[steps] = solver
+            # Eisenstat--Walker history belongs to one nonlinear solve;
+            # retaining the solver should retain buffers, not its last norm.
+            solver._eta = solver.forcing_initial
+            solver._previous_norm = None
+            u, report = solver.solve(u=self.displacement)
             if report.converged:
                 break
         self.report = report
@@ -233,6 +275,91 @@ class ActiveStressCoupling:
                 f"mechanics did not converge with load steps {self.load_steps}: "
                 f"{report}")
         self.displacement = u.clone()
+        return self.stretch() if return_stretch else None
+
+    def inflate(self, load_at, steps=10, max_halvings=6, log=None):
+        """Bring the passive problem from no load to full load, quasi-statically.
+
+        ``load_at(fraction)`` sets every load to that fraction of its target
+        (cavity pressures given as schedules, say, which the solver's own load
+        factor does not scale).  The load rises in ``steps`` equal increments;
+        an increment that fails is retried as two halves from the last
+        converged load, and an increment that succeeds lets the next one grow
+        back, at most to ``1/steps``.  ``max_halvings`` bounds the halving;
+        beyond it the failure is raised.  Starts from zero displacement.
+        ``log``, if given, is called with a line for each halving.
+        """
+        self.displacement = torch.zeros(self.problem.n_dofs, device=self.mesh.points.device,
+                                        dtype=self.mesh.points.dtype)
+        zero = torch.zeros(self.mesh.points.shape[0], device=self.mesh.points.device,
+                           dtype=self.mesh.points.dtype)
+        done, increment, halvings = 0.0, 1.0 / steps, 0
+        while done < 1.0 - 1e-12:
+            target = min(1.0, done + increment)
+            load_at(target)
+            try:
+                self.solve(zero, return_stretch=False)
+            except RuntimeError:
+                if halvings >= max_halvings:
+                    raise
+                increment, halvings = 0.5 * increment, halvings + 1
+                if log is not None:
+                    log(f"  loading to {target:.4g} of the start load failed; "
+                        f"retrying from {done:.4g} in increments of {increment:.4g}")
+                continue
+            done, increment = target, min(2.0 * increment, 1.0 / steps)
+        load_at(1.0)
+
+    def set_active_fields(self, tension_nodal, *, clamp_negative=False,
+                          stiffness_nodal=None, reference_stretch_nodal=None,
+                          reference_stretch_cell=None):
+        """Transfer active fields once without advancing mechanics.
+
+        A dynamic circulation coupling sets these once per physical step and
+        then uses the same fields for every pressure trial.  This also keeps
+        the active-cell mask and stress-unit conversion in one place.
+
+        For stabilization, pass the exact cell stretch returned by
+        :meth:`stretch` at the accepted geometry as ``reference_stretch_cell``.
+        Averaging it to nodes and back changes nonuniform stretches and makes
+        the correction nonzero even when the geometry has not moved. The
+        nodal reference remains available for existing callers; the two
+        reference arguments are mutually exclusive.
+        """
+        reference_cell = None
+        if reference_stretch_cell is not None:
+            if reference_stretch_nodal is not None:
+                raise ValueError("pass either cell or nodal reference stretch, not both")
+            if self.reference_stretch is None:
+                raise ValueError("cell reference stretch requires a reference-stretch buffer")
+            reference_cell = torch.as_tensor(
+                reference_stretch_cell, device=self.reference_stretch.device,
+                dtype=self.reference_stretch.dtype)
+            n_cells = self.mesh.cells.shape[0]
+            if reference_cell.shape not in ((n_cells,), (n_cells, 1)):
+                raise ValueError("cell reference stretch must have shape (n_cells,) "
+                                 "or (n_cells, 1)")
+            if not bool(torch.isfinite(reference_cell).all()):
+                raise ValueError("cell reference stretch must be finite")
+            reference_cell = reference_cell.reshape(n_cells, 1)
+        cell = self.to_cells(tension_nodal)
+        self.tension.copy_(self._in_active((cell.clamp_min(0.0) if clamp_negative else cell)
+                                           * self.stress_scale))
+        if stiffness_nodal is not None:
+            self.stiffness.copy_(self._in_active(self.to_cells(stiffness_nodal)
+                                                 * self.stress_scale))
+        if reference_cell is not None:
+            self.reference_stretch.copy_(reference_cell)
+        elif reference_stretch_nodal is not None:
+            self.reference_stretch.copy_(self.to_cells(reference_stretch_nodal))
+
+    def stretch(self, displacement=None):
+        """``(nodal, cell)`` fibre stretch of ``displacement``, the last solution by default."""
+        u = self.displacement if displacement is None else displacement
         gradient = self.deformation(u.reshape(-1, 3))
         cell_stretch = self._fibre_stretch(gradient, self.fibre.unsqueeze(1)).mean(dim=1)
         return self.to_nodes(cell_stretch), cell_stretch
+
+    def _in_active(self, cell):
+        """``cell`` where cells contract, zero elsewhere."""
+        return cell if self.active is None else torch.where(self.active, cell, 0.0)

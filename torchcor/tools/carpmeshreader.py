@@ -3,7 +3,7 @@ from time import time
     
 def elemDeCode(elemName: str) -> str:
     '''
-    elemDecode(elemName) converts the carp file name ElemName
+    elemDecode(elemName) converts the .elem file element name ElemName
     into the PDEnsorflow elem name.
     '''
     elem_to_code={ 'Cx': 'Edges',
@@ -20,10 +20,10 @@ def elemDeCode(elemName: str) -> str:
 
 class CarpMeshReader:
     """ 
-    class CarpMeshReader: utility to read a mesh file in carp format
+    class CarpMeshReader: utility to read a mesh in .pts/.elem/.lon files
     It requires files .pts, .elem and .lon
     Provided a prefix (with the path), this class reads 
-    Carp format and fills in the entities that describe the mesh.
+    these files and fills in the entities that describe the mesh.
     NOTE: this DOES NOT provide a final domain.
     """
     
@@ -71,7 +71,7 @@ class CarpMeshReader:
     def read(self,fsuffix: str):
         """
         function read(fsuffix)
-        This function reads a mesh in carp format and parses the contents 
+        This function reads a mesh in .pts/.elem/.lon files and parses the contents 
         """
         self.__readPoints(fsuffix)
         self.__readElements(fsuffix)

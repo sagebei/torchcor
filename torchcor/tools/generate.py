@@ -156,12 +156,12 @@ def extract_mesh(polydata : vtk.vtkPolyData, extract_data: bool =True) -> dict[n
     
 ########################################################################################
 #######                                                                          #######
-#######                           CARP                                           #######
+#######                     .pts / .elem files                                   #######
 #######                                                                          #######
 ########################################################################################
 
 def write_carp_nodes(mesh0 : dict[np.ndarray], prefixname : str,convert : float= 1.0):
-    ''' writes the .pts file for carp meshes '''
+    ''' writes the .pts file of a mesh '''
     points = mesh0['Pts']
     with open('{0}.pts'.format(prefixname), 'w') as fp:
       fp.write('{0}\n'.format(points.shape[0]) )
@@ -170,7 +170,7 @@ def write_carp_nodes(mesh0 : dict[np.ndarray], prefixname : str,convert : float=
 
 
 def write_carp_triangles(mesh0 : dict[np.ndarray], prefixname : str):
-    ''' writes the .elem file for carp meshes '''
+    ''' writes the .elem file of a mesh '''
     Tria   = mesh0['Tria']
     nCells = Tria.shape[0]
     with open('{0}.elem'.format(prefixname), 'w') as fe:

@@ -1,2 +1,3 @@
 from torchcor.electrophysiology.monodomain import Monodomain
 from torchcor.electrophysiology.reaction_eikonal import ReactionEikonal
+from torchcor.electrophysiology.reaction_eikonal import Eikonal

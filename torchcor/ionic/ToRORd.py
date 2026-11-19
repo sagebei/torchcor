@@ -1,3 +1,14 @@
+"""ToR-ORd human ventricular cardiomyocyte model (Tomek et al. 2019).
+
+    Tomek, Bueno-Orovio, Passini, Zhou, Minchole, Britton, Bartolucci,
+    Severi, Shrier, Virag, Rodriguez, "Development, calibration, and
+    validation of a novel human ventricular myocyte model in health, disease,
+    and drug block", eLife 8 (2019) e48890.
+
+Intracellular chloride is held constant; :class:`~torchcor.ionic.ToRORdDynCl`
+is the 2020 update with dynamic chloride.
+"""
+
 import torch
 import torchcor as tc
 from math import exp, log, sqrt, expm1
@@ -5,7 +16,7 @@ from typing import Optional, List
 
 
 @torch.jit.script
-class Tomek19:
+class ToRORd:
     def __init__(self, 
                  dt: float, 
                  region_ids: Optional[List[int]] = None, 
@@ -13,7 +24,7 @@ class Tomek19:
                  device: torch.device = torch.device("cpu"),
                  dtype: torch.dtype = torch.float64):
         
-        self.name = "Tomek19"
+        self.name = "ToRORd"
         self.dt = dt
         self.region_ids = region_ids
         self.node_indices = torch.tensor([0])
@@ -851,7 +862,7 @@ if __name__ == "__main__":
     dt_imp = float(np.float32(dt))   # limpet keeps the IMP time step in a float
     stimulus = 20
     device = torch.device(f"cuda:0" if torch.cuda.is_available() else "cpu")
-    ionic = Tomek19(cell_type="ENDO", 
+    ionic = ToRORd(cell_type="ENDO", 
                     dt=dt_imp, 
                     device=device, 
                     dtype=torch.float64)

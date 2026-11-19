@@ -338,7 +338,7 @@ def read_ecg_from_igb(filename: str,
                       normalise: bool = False) -> pd.DataFrame:
     """Translate the phie.igb file(s) to 10-lead, 12-trace ECG data
 
-    Extracts the complete mesh data from the phie.igb file using CARPutils, which contains the data for the body
+    Extracts the complete mesh data from the phie.igb file, which contains the data for the body
     surface potential for an entire human torso, before then extracting only those nodes that are relevant to the
     12-lead ECG, before converting to the ECG itself
 
@@ -363,10 +363,6 @@ def read_ecg_from_igb(filename: str,
     -----
     For the .igb data used thus far, the `electrode_file` can be accessed via ``signalanalysis.data.datafiles.ELECTRODES``,
     and `dt` is 2ms.
-
-    References
-    ----------
-    https://carpentry.medunigraz.at/carputils/generated/carputils.carpio.igb.IGBFile.html#carputils.carpio.igb.IGBFile
     """
 
     data, _, _ = igb.read(filename)

@@ -1,0 +1,94 @@
+[vessels.sas]
+    r     = { value = 0.003,   range = [0.0015,  0.0045]  }
+    c     = { value = 0.08,    range = [0.04,    0.12]    }
+    l     = { value = 6.2e-05, range = [3.1e-05, 9.3e-05] }
+    v_ref = 0.0
+    v     = { value = 700.0,   range = [350.0,   2100.0]  }
+
+[vessels.sat]
+    r     = { value = 1.07,    range = [0.535,   1.605]   }
+    c     = { value = 1.6,     range = [0.16,    2.4]     }
+    l     = { value = 0.0017,  range = [0.00085, 0.00255] }
+    v_ref = 0.0
+    v     = 0.0
+
+[vessels.svn]
+    r     = { value = 0.075,   range = [0.0375,  0.1125]  }
+    c     = { value = 20.5,    range = [10.25,   30.75]   }
+    l     = 0.0
+    v_ref = 0.0
+    v     = 0.0
+
+[vessels.pas]
+    r     = { value = 0.002,   range = [0.001,   0.003]   }
+    c     = { value = 0.18,    range = [0.09,    0.27]    }
+    l     = { value = 5.2e-05, range = [2.6e-05, 7.8e-05] }
+    v_ref = 0.0
+    v     = 0.0
+
+[vessels.pat]
+    r     = { value = 0.124,   range = [0.062,   0.186]   }
+    c     = { value = 3.8,     range = [1.9,     5.7]     }
+    l     = { value = 0.0017,  range = [0.00085, 0.00255] }
+    v_ref = 0.0
+    v     = 0.0
+
+[vessels.pvn]
+    r     = { value = 0.006,   range = [0.003,   0.009]   }
+    c     = { value = 20.5,    range = [10.25,   30.75]   }
+    l     = 0.0
+    v_ref = 0.0
+    v     = 0.0
+
+[valves.ao]
+    CQ  = { value = 350.0, range = [175.0, 525.0] }
+    RRA = 0.0
+
+[valves.mi]
+    CQ  = { value = 400.0, range = [200.0, 600.0] }
+    RRA = 0.0
+
+[valves.po]
+    CQ  = { value = 350.0, range = [175.0, 525.0] }
+    RRA = 0.0
+
+[valves.ti]
+    CQ  = { value = 400.0, range = [200.0, 600.0] }
+    RRA = 0.0
+
+[chambers.lv]
+    E_pas = { value = 1.7,   range = [0.85,     2.55]  }
+    E_act = { value = 3.0,   range = [1.5,      9.0]   }
+    v_ref = { value = 15.0,  range = [7.5,      22.5]  }
+    k_pas = { value = 0.015, range = [0.009999, 0.03]  }
+    v     = 50.0
+
+[chambers.la]
+    E_pas = { value = 0.15,  range = [0.075,    0.225] }
+    E_act = { value = 0.25,  range = [0.125,    0.375] }
+    v_ref = { value = 4.0,   range = [2.0,      6.0]   }
+    k_pas = { value = 0.07,  range = [0.035,    0.105] }
+    v     = 0.0
+    tpwb  = 0.0
+
+[chambers.rv]
+    E_pas = { value = 0.67,  range = [0.335,    1.005] }
+    E_act = { value = 1.15,  range = [0.575,    1.725] }
+    v_ref = { value = 15.0,  range = [7.5,      22.5]  }
+    k_pas = { value = 0.015, range = [0.0015,   0.03]  }
+    v     = 100.0
+
+[chambers.ra]
+    E_pas = { value = 0.15,  range = [0.075,    0.225] }
+    E_act = { value = 0.25,  range = [0.125,    0.375] }
+    v_ref = { value = 4.0,   range = [2.0,      6.0]   }
+    k_pas = { value = 0.07,  range = [0.035,    0.105] }
+    v     = 20.0
+    tpwb  = 0.0
+
+[timing]
+    T     = { value = 1.0,  range = [0.4,    0.96]   }
+    delay = { value = 0.15, range = [0.0999, 0.2499] }
+    tr    = { value = 0.3,  range = [0.15,   0.54]   }
+    td0   = { value = 0.15, range = [0.075,  0.45]   }
+    tpww  = { value = 0.09, range = [0.045,  0.27]   }

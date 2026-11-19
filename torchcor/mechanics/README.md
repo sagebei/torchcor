@@ -54,16 +54,18 @@ mechanics, including pressure, active contraction, inertia and tissue support.
 
 | Case | Geometry and loading | Comparison |
 | --- | --- | --- |
-| [B1](benchmark/arostica/b1/b1.py) | Single ventricle; passive, active, combined and Step 2 cases A/B/C. | Displacement histories at the prescribed probes against published participants. |
-| [B2](benchmark/arostica/b2/b2.py) | Two ventricles with separate cavity pressures; coarse and fine meshes. | Each mesh compared with its own participant dataset using the RED displacement metric. |
+| [B1](../../demo/mechanics/arostica/b1/b1.py) | Single ventricle; passive, active, combined and Step 2 cases A/B/C. | Displacement histories at the prescribed probes against published participants. |
+| [B2](../../demo/mechanics/arostica/b2/b2.py) | Two ventricles with separate cavity pressures; coarse and fine meshes. | Each mesh compared with its own participant dataset using the RED displacement metric. |
+
+Run from the repository root:
 
 ```bash
 # B1: all six cases; use --case passive to run just one.
-python -m torchcor.mechanics.benchmark.arostica.b1.b1 --device cuda:0
+python -m demo.mechanics.arostica.b1.b1 --device cuda:0
 
 # B2: both published mesh resolutions.
-python -m torchcor.mechanics.benchmark.arostica.b2.b2 --device cuda:0 --mesh coarse
-python -m torchcor.mechanics.benchmark.arostica.b2.b2 --device cuda:0 --mesh fine
+python -m demo.mechanics.arostica.b2.b2 --device cuda:0 --mesh coarse
+python -m demo.mechanics.arostica.b2.b2 --device cuda:0 --mesh fine
 ```
 
 These runners require the supplied meshes, fibres and participant data in
@@ -77,14 +79,16 @@ The [Land benchmark](resources/Land.pdf) tests quasi-static deformation:
 
 | Case | Problem |
 | --- | --- |
-| [P1](benchmark/land/p1.py) | Pressure-loaded cantilever beam. |
-| [P2](benchmark/land/p2.py) | Passive ventricular inflation. |
-| [P3](benchmark/land/p3.py) | Ventricular inflation and active contraction with rotating fibres. |
+| [P1](../../demo/mechanics/land/p1.py) | Pressure-loaded cantilever beam. |
+| [P2](../../demo/mechanics/land/p2.py) | Passive ventricular inflation. |
+| [P3](../../demo/mechanics/land/p3.py) | Ventricular inflation and active contraction with rotating fibres. |
+
+Run from the repository root:
 
 ```bash
-python -m torchcor.mechanics.benchmark.land.p1 --device cuda:0 --mesh 20 2 2
-python -m torchcor.mechanics.benchmark.land.p2 --device cuda:0 --mesh 2 12 24
-python -m torchcor.mechanics.benchmark.land.p3 --device cuda:0 --mesh 3 16 32
+python -m demo.mechanics.land.p1 --device cuda:0 --mesh 20 2 2
+python -m demo.mechanics.land.p2 --device cuda:0 --mesh 2 12 24
+python -m demo.mechanics.land.p3 --device cuda:0 --mesh 3 16 32
 ```
 
 Omit `--mesh` for a refinement study. The runners' 1% position threshold is a
@@ -117,7 +121,7 @@ the structured ventricular mesh's collapsed apex.
 | [material.py](material.py), [boundary.py](boundary.py) | Tissue laws, constraints and loads. |
 | [assembly.py](assembly.py), [solver.py](solver.py), [linear.py](linear.py) | Assembly, nonlinear stepping and GPU linear solves. |
 | [visualisation.py](visualisation.py) | Export and plotting. |
-| [benchmark/](benchmark/) | Benchmark-specific inputs and comparisons. |
+| [demo/mechanics/](../../demo/mechanics/) | Benchmark-specific inputs and comparisons. |
 
 Run the CUDA regression suite from the repository root:
 

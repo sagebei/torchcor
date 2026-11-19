@@ -462,7 +462,7 @@ class Monodomain:
         Solves the pseudo-bidomain elliptic problem  K_ie phi_e = -K_i Vm  per
         time frame, where K_ie is assembled with (sigma_i + sigma_e) and K_i with
         sigma_i, gauged to zero mean (the operator is singular up to a constant).
-        This is the same formulation openCARP uses for its pseudo-bidomain phi_e.
+        This is the standard pseudo-bidomain recovery of phi_e.
 
         Requires bidomain conductivities (il, it, el, et).  Pass ``Vm`` directly
         or leave it ``None`` to load ``result_path/Vm.pt``.  Returns the

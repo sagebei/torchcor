@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "torchcor"
-version = "1.0.4"
-description = "High-Performance Large-Scale Cardic Electrophysiology Simulations on GPUs"
+version = "1.9.0"
+description = "High-Performance Cardic Simulations on GPUs"
 authors = [{ name = "Bei Zhou", email = "bei.zhou@imperial.ac.uk" }]
 readme = "README.md" 
 requires-python = ">=3.10"
@@ -33,6 +33,8 @@ packages = [
     "torchcor", 
     "torchcor.core", 
     "torchcor.mechanics",
+    "torchcor.circulation",
+    "torchcor.electromechanics",
     "torchcor.ionic", 
     "torchcor.electrophysiology",
     "torchcor.electrocardiogram",
@@ -43,6 +45,3 @@ packages = [
     "torchcor.signalanalysis.signalanalysis",
     "torchcor.signalanalysis.signalplot",
     "torchcor.signalanalysis.tools"] 
-
-[tool.pytest.ini_options]
-markers = ["slow: takes tens of seconds or more"]

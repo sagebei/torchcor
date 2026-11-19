@@ -1,10 +1,8 @@
 """Boundary conditions for :mod:`torchcor.mechanics`.
 
-Prescribed displacements (:class:`DirichletBC`), applied loads
-(:class:`FollowerPressure`) and elastic/viscous support (:class:`RobinBC`),
-plus :class:`DirichletConstraints`, which resolves
-a list of possibly overlapping Dirichlet conditions into the single constrained
-degree-of-freedom set the assembler and solver work with.
+:class:`DirichletBC`, :class:`FollowerPressure`, :class:`RobinBC`, the optional
+:func:`normal_spring_pressure`, and :class:`DirichletConstraints`, which merges
+Dirichlet conditions into one constrained DOF set.
 """
 
 from __future__ import annotations
@@ -12,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import math
 import operator
-from typing import Callable, List, Sequence, Tuple, Union
+from typing import Callable, List, Optional, Sequence, Tuple, Union
 
 import torch
 
@@ -20,7 +18,7 @@ from torchcor.mechanics.mesh import FaceSet
 
 
 __all__ = ["DirichletBC", "FollowerPressure", "RobinBC",
-           "DirichletConstraints"]
+           "DirichletConstraints", "normal_spring_pressure"]
 
 
 def _index_vector(values, name: str, device: torch.device) -> torch.Tensor:
@@ -28,7 +26,6 @@ def _index_vector(values, name: str, device: torch.device) -> torch.Tensor:
     if isinstance(values, (list, tuple)):
         if not values:
             return torch.empty(0, dtype=torch.long, device=device)
-        # A mixed list would otherwise promote booleans to integers.
         if any(isinstance(v, bool) or (isinstance(v, torch.Tensor)
                                       and v.dtype == torch.bool) for v in values):
             raise ValueError(f"{name} must contain integer indices, not booleans")
@@ -49,20 +46,10 @@ def _index_vector(values, name: str, device: torch.device) -> torch.Tensor:
 
 @dataclass
 class DirichletBC:
-    """Prescribed displacement on a set of nodes.
+    """Prescribed displacement on ``nodes``, ``(n,)`` integer indices.
 
-    Parameters
-    ----------
-    nodes:
-        ``(n,)`` integer node indices. Floating-point and boolean indices are
-        rejected rather than converted.
-    components:
-        Integer indices of the constrained displacement components: 0, 1 or 2.
-    values:
-        Finite prescribed displacement, broadcastable to
-        ``(n, len(components))``: a scalar, one value per component, a column
-        ``(n, 1)``, or a full array. Values are scaled by the load factor during
-        continuation, so a non-zero datum is ramped alongside the loads.
+    ``components`` are 0, 1 or 2; ``values`` are finite, broadcastable to
+    ``(n, len(components))``, and scaled by the continuation load factor.
     """
 
     nodes: torch.Tensor
@@ -73,11 +60,7 @@ class DirichletBC:
     @classmethod
     def on_surface(cls, mesh, surface: str, components: Sequence[int] = (0, 1, 2),
                    value=0.0) -> "DirichletBC":
-        """Constrain a named surface of ``mesh``.
-
-        ``surface`` is a name the mesh registered, e.g. ``"x-"`` for a box or
-        ``"base"`` for a ventricle.
-        """
+        """Constrain a named surface of ``mesh``, e.g. ``"x-"`` or ``"base"``."""
         if surface in mesh.node_sets:
             nodes = mesh.node_set(surface)
         elif surface in mesh.face_sets:
@@ -94,8 +77,7 @@ class DirichletBC:
         comps = _index_vector(self.components, "Dirichlet components", device)
         if bool((comps > 2).any()):
             raise ValueError("Dirichlet components must be 0, 1 or 2")
-        # Bound nodes before multiplying by three; a wrapped DOF could alias a
-        # valid node and silently constrain the wrong part of the mesh.
+        # Bound nodes before multiplying by three so a DOF cannot overflow.
         max_node = (torch.iinfo(torch.long).max - 2) // 3
         if bool((nodes > max_node).any()):
             raise ValueError("Dirichlet node index is too large to form displacement DOFs")
@@ -130,28 +112,30 @@ def _levi_civita(dtype: torch.dtype, device: torch.device) -> torch.Tensor:
 
 @dataclass
 class FollowerPressure:
-    """Pressure acting on the *deformed* configuration of a surface.
+    """Follower pressure on the *deformed* configuration of a surface.
 
-    The traction is ``t = -p n`` with ``n`` the outward unit normal of the
-    deformed surface and the load scaling with the deformed area, i.e. a true
-    follower load.  A positive ``pressure`` therefore pushes the body inwards
-    through that face.
-
-    The load knows how to compute itself: :meth:`contribution` returns the nodal
-    forces and the load stiffness, so assembly only has to scatter them.  That
-    keeps "what a pressure does" in one place, and is what lets a new kind of
-    surface load be added without touching the assembler.
+    Traction ``t = -p n`` (deformed outward normal and area); positive pushes
+    inwards.  ``pressure`` is a constant or per-face tensor (scaled by the load
+    factor; a tensor may be updated in place), or a callable of time.
     """
 
     face_set: FaceSet
-    pressure: Union[float, Callable[[float], float]]
+    pressure: Union[float, torch.Tensor, Callable[[float], float]]
     name: str = ""
 
     def __post_init__(self) -> None:
-        if callable(self.pressure):        # a schedule, resolved per step
+        if callable(self.pressure):
+            return
+        if isinstance(self.pressure, torch.Tensor) and self.pressure.ndim == 1:
+            n_faces = self.face_set.connectivity.shape[0]
+            if self.pressure.numel() != n_faces or not self.pressure.is_floating_point():
+                raise ValueError(f"a per-face pressure must be a floating tensor of "
+                                 f"{n_faces} values, one per face")
+            if not bool(torch.isfinite(self.pressure).all()):
+                raise ValueError("pressure must be finite")
             return
         if isinstance(self.pressure, torch.Tensor) and self.pressure.ndim != 0:
-            raise ValueError("pressure must be a finite scalar")
+            raise ValueError("pressure must be a finite scalar or one value per face")
         try:
             self.pressure = float(self.pressure)
         except (TypeError, ValueError, OverflowError) as error:
@@ -161,12 +145,7 @@ class FollowerPressure:
 
     @classmethod
     def on_surface(cls, mesh, surface: str, pressure) -> "FollowerPressure":
-        """Load a named surface of ``mesh``, e.g. ``"z-"`` or ``"endo"``.
-
-        ``pressure`` is either a constant, scaled by the quasi-static
-        continuation factor and held fixed in a dynamic solve, or a callable
-        schedule of physical time.
-        """
+        """Load a named surface of ``mesh``, e.g. ``"z-"`` or ``"endo"``."""
         if surface not in mesh.face_sets:
             raise KeyError(f"unknown surface {surface!r}; this mesh has "
                            f"{sorted(mesh.face_sets)}")
@@ -174,17 +153,8 @@ class FollowerPressure:
 
     def contribution(self, x: torch.Tensor, quad, load_factor: float = 1.0,
                      tangent: bool = True, time: float = 0.0):
-        """Nodal force -- and consistent load stiffness -- on deformed coords ``x``.
-
-        The deformed area-weighted normal is just ``d_xi1 x  x  d_xi2`` of the
-        deformed surface, so neither a deformation gradient nor an explicit
-        Nanson push-forward is needed.  Because that normal turns with the body,
-        the stiffness is non-symmetric.
-
-        Returns ``(f, K)`` shaped ``(n_faces, n_nodes, 3)`` and
-        ``(n_faces, 3 n_nodes, 3 n_nodes)``; ``K`` is ``None`` when
-        ``tangent`` is false.
-        """
+        """Nodal force ``(n_faces, n_nodes, 3)`` and non-symmetric load stiffness
+        ``(n_faces, 3 n_nodes, 3 n_nodes)`` (``None`` unless ``tangent``) at ``x``."""
         conn = self.face_set.connectivity
         n_faces, n_nodes = conn.shape
         xf = x[conn]
@@ -195,11 +165,11 @@ class FollowerPressure:
         g2 = torch.einsum("fai,qa->fqi", xf, dN2)
         nda = torch.linalg.cross(g1, g2, dim=-1)
 
-        # A constant is scaled by the dimensionless continuation factor; a
-        # schedule is a function of physical time.  Conflating the two makes a
-        # constant pressure ramp with the clock during a dynamic solve.
-        p = (self.pressure(time) if callable(self.pressure)
+        # A constant scales with the continuation factor, a schedule with time.
+        p =(self.pressure(time) if callable(self.pressure)
              else load_factor * self.pressure)
+        if isinstance(p, torch.Tensor) and p.ndim == 1:
+            p = p.to(device=x.device, dtype=x.dtype)[:, None, None]
         force = -p * torch.einsum("q,qa,fqi->fai", w, N, nda)
         if not tangent:
             return force, None
@@ -207,35 +177,43 @@ class FollowerPressure:
         eps = _levi_civita(x.dtype, x.device)
         t1 = torch.einsum("ijm,qb,fqm->fqijb", eps, dN1, g2)
         t2 = torch.einsum("imj,qb,fqm->fqijb", eps, dN2, g1)
+        if isinstance(p, torch.Tensor) and p.ndim == 3:
+            p = p[..., None, None]
         K = -p * torch.einsum("q,qa,fqijb->faibj", w, N, t1 + t2)
         return force, K.reshape(n_faces, n_nodes * 3, n_nodes * 3)
 
 
 @dataclass
 class RobinBC:
-    """Elastic and viscous support distributed over a surface.
+    r"""Elastic and viscous (Robin) support over a surface, :math:`P N + k\,u + c\,\dot{u} = 0`.
 
-    The pericardium restrains the epicardium without prescribing where it goes,
-    which is what a Robin condition expresses:
+    With ``normal_only`` only the normal component is restrained (tangential
+    sliding free): :math:`(P N)\cdot N + k\,(u \cdot N) + c\,(\dot{u} \cdot N) = 0`.
+    ``stiffness`` ``k`` and ``damping`` ``c`` are per unit *reference* area, so
+    the matrices are constant.  ``rest``, ``(n_dofs,)``, makes the support act
+    on ``u - rest``; set by :meth:`FiniteStrainProblem.anchor_supports`, e.g. a
+    pericardium at rest at end-diastole (Strocchi et al. 2020).
 
-    .. math::  P N + k\,u + c\,\dot{u} = 0
+    ``normal`` (with ``normal_only``) replaces the facet normal by that of a smooth
+    surface: a callable mapping reference points ``(..., 3)``, on the problem's
+    device and dtype, to normals of the same shape, evaluated at the surface
+    quadrature points (or at the vertices, with ``discretisation="nodal"``).  Only the direction counts (the support is
+    :math:`k\,n \otimes n`), so either sign and any non-zero length may be returned;
+    the points lie on the discrete surface, so it must be defined just off the
+    smooth one (e.g. a level-set gradient).  On a curved surface the facet normal
+    adds a resistance to sliding that only vanishes as the mesh is refined; an
+    analytic normal avoids it.  ``None`` (default) uses the facet normal.
 
-    ``normal_only`` restrains only the surface-normal component, leaving the
-    tangential traction free -- tissue sliding in the pericardial sac:
-
-    .. math::  (P N)\cdot N + k\,(u \cdot N) + c\,(\dot{u} \cdot N) = 0
-
-    Both forms are linear in ``u`` and integrated over the *reference* surface,
-    so each contributes one constant matrix that is assembled once and reused
-    at every step -- unlike :class:`FollowerPressure`, which follows the
-    deformed surface and is rebuilt each time.
-
-    Parameters
-    ----------
-    stiffness, damping:
-        ``k`` and ``c`` above, per unit reference area.
-    normal_only:
-        Restrain the normal component only, rather than all three.
+    ``discretisation`` is how the support is put on the mesh.  ``"surface"``
+    (default): the surface integral of :math:`k\,N_a N_b` (times
+    :math:`n \otimes n` with ``normal_only``) over each face, consistent with the
+    face's shape functions.  ``"nodal"``: one spring per node,
+    :math:`k A_a\,n_a \otimes n_a` (or :math:`k A_a I`), :math:`A_a` the node's share
+    of the area of the faces around it (diagonal, Hinton-Rock-Zienkiewicz
+    lumping of the face integral: a third of each face per vertex on linear
+    faces, positive shares for every node of quadratic ones) and :math:`n_a` the share-weighted mean of
+    the faces' normals at the node, or ``normal`` evaluated there.  The same for
+    the dashpot.
     """
 
     face_set: FaceSet
@@ -243,34 +221,49 @@ class RobinBC:
     damping: float = 0.0
     normal_only: bool = False
     name: str = ""
+    rest: Optional[torch.Tensor] = None
+    normal: Optional[Callable[[torch.Tensor], torch.Tensor]] = None
+    discretisation: str = "surface"
+
+    def __post_init__(self) -> None:
+        if self.discretisation not in ("surface", "nodal"):
+            raise ValueError(f"support {self.name!r}: discretisation must be 'surface' or "
+                             f"'nodal', got {self.discretisation!r}")
+        if self.normal is not None and not callable(self.normal):
+            raise TypeError(f"support {self.name!r}: normal must be a callable of the "
+                            f"reference points, got {type(self.normal).__name__}")
+        if self.normal is not None and not self.normal_only:
+            raise ValueError(f"support {self.name!r}: a smooth normal needs normal_only=True")
 
     @classmethod
     def on_surface(cls, mesh, surface: str, stiffness: float = 0.0,
-                   damping: float = 0.0, normal_only: bool = False) -> "RobinBC":
+                   damping: float = 0.0, normal_only: bool = False,
+                   normal: Optional[Callable[[torch.Tensor], torch.Tensor]] = None,
+                   discretisation: str = "surface") -> "RobinBC":
         """Support a named surface of ``mesh``, e.g. ``"epi"`` or ``"base"``."""
         if surface not in mesh.face_sets:
             raise KeyError(f"unknown surface {surface!r}; this mesh has "
                            f"{sorted(mesh.face_sets)}")
         return cls(mesh.face_set(surface), float(stiffness), float(damping),
-                   bool(normal_only), name=surface)
+                   bool(normal_only), name=surface, normal=normal,
+                   discretisation=discretisation)
 
     def matrices(self, X: torch.Tensor, quad) -> Tuple[torch.Tensor, torch.Tensor]:
-        """Stiffness and damping face matrices, ``(n_faces, 3n, 3n)`` each.
-
-        ``X`` are the reference coordinates: the surface these act on does not
-        move, so the geometry is evaluated once.
-        """
+        """Stiffness and damping face matrices, ``(n_faces, 3n, 3n)``, at reference ``X``."""
+        if self.discretisation == "nodal":
+            return self._nodal_matrices(X, quad)
         Xf = X[self.face_set.connectivity]
         w, N = quad.weights, quad.N
         g1 = torch.einsum("fai,qa->fqi", Xf, quad.dN[..., 0])
         g2 = torch.einsum("fai,qa->fqi", Xf, quad.dN[..., 1])
-        normal = torch.linalg.cross(g1, g2, dim=-1)
-        area = torch.linalg.vector_norm(normal, dim=-1)
+        nda = torch.linalg.cross(g1, g2, dim=-1)
+        area = torch.linalg.vector_norm(nda, dim=-1)
 
         scale = w[None, :]*area                                   # (f, q)
         gram = torch.einsum("fq,qa,qb->fab", scale, N, N)         # (f, a, b)
         if self.normal_only:
-            unit = normal/area[..., None]
+            unit = (nda/area[..., None] if self.normal is None
+                    else self._unit_normal(torch.einsum("qa,fai->fqi", N, Xf)))
             projector = torch.einsum("fq,qa,qb,fqi,fqj->faibj",
                                      scale, N, N, unit, unit)
         else:
@@ -281,19 +274,107 @@ class RobinBC:
         block = projector.reshape(n_faces, n_nodes*3, n_nodes*3)
         return self.stiffness*block, self.damping*block
 
+    def _nodal_matrices(self, X: torch.Tensor, quad) -> Tuple[torch.Tensor, torch.Tensor]:
+        """Weighted nodal springs, as per-face blocks with node-diagonal 3x3 entries only.
+
+        Face ``f`` gives its node ``a`` the share ``A_f d_a / sum_b d_b`` of its
+        area, ``d_a = int N_a^2 dA`` (Hinton-Rock-Zienkiewicz lumping: positive,
+        summing to the face area, a third per vertex on a linear face).  The
+        direction is the node's unit normal: ``normal`` at the node, or the
+        share-weighted mean of the faces' normals at the node.  Summed over the
+        faces around a node the blocks give ``k A_a n_a n_a^T`` (or ``k A_a I``).
+        """
+        conn = self.face_set.connectivity
+        n_faces, n_nodes = conn.shape
+        Xf = X[conn]
+        w, N = quad.weights, quad.N
+        g1 = torch.einsum("fai,qa->fqi", Xf, quad.dN[..., 0])
+        g2 = torch.einsum("fai,qa->fqi", Xf, quad.dN[..., 1])
+        jacobian = torch.linalg.vector_norm(torch.linalg.cross(g1, g2, dim=-1), dim=-1)    # (f, q)
+        diagonal = torch.einsum("q,fq,qa->fa", w, jacobian, N*N)                          # int N_a^2 dA
+        area = torch.einsum("q,fq->f", w, jacobian)
+        share = area[:, None]*diagonal/diagonal.sum(dim=1, keepdim=True)                # (f, a)
+
+        if self.normal_only:
+            if self.normal is not None:
+                unit = self._unit_normal(Xf)                                             # (f, a, 3)
+            else:
+                # Each face's normal at its own nodes, then the share-weighted mean per node.
+                _, dN = type(quad).basis(quad.order, _reference_nodes(quad.order, X))
+                at_node = torch.linalg.cross(torch.einsum("fbi,ab->fai", Xf, dN[..., 0]),
+                                             torch.einsum("fbi,ab->fai", Xf, dN[..., 1]), dim=-1)
+                at_node = at_node/torch.linalg.vector_norm(at_node, dim=-1, keepdim=True)
+                summed = torch.zeros_like(X).index_add_(
+                    0, conn.reshape(-1), (share[..., None]*at_node).reshape(-1, 3))[conn]
+                length = torch.linalg.vector_norm(summed, dim=-1, keepdim=True)
+                if not bool((length > 0).all()):                                       # one sync, at setup
+                    raise ValueError(f"support {self.name!r}: a nodal normal cancels out "
+                                     f"(opposed faces around a node)")
+                unit = summed/length
+            projector = unit[..., :, None]*unit[..., None, :]                           # (f, a, 3, 3)
+        else:
+            projector = torch.eye(3, dtype=X.dtype, device=X.device).expand(n_faces, n_nodes, 3, 3)
+
+        nodes = torch.arange(n_nodes, device=X.device)
+        block = X.new_zeros(n_faces, n_nodes, 3, n_nodes, 3)
+        block[:, nodes, :, nodes, :] = (share[..., None, None]*projector).transpose(0, 1)
+        block = block.reshape(n_faces, n_nodes*3, n_nodes*3)
+        return self.stiffness*block, self.damping*block
+
+    def _unit_normal(self, points: torch.Tensor) -> torch.Tensor:
+        """Unit ``normal`` at reference ``points`` (quadrature points or vertices), same shape."""
+        smooth = torch.as_tensor(self.normal(points), dtype=points.dtype, device=points.device)
+        if smooth.shape != points.shape:
+            raise ValueError(f"support {self.name!r}: normal returned shape "
+                             f"{tuple(smooth.shape)} for points {tuple(points.shape)}")
+        length = torch.linalg.vector_norm(smooth, dim=-1, keepdim=True)
+        if not bool(((length > 0) & torch.isfinite(length)).all()):     # one sync, at setup
+            raise ValueError(f"support {self.name!r}: normal must be finite and non-zero "
+                             f"at every point")
+        return smooth/length
+
+
+def _reference_nodes(order: int, like: torch.Tensor) -> torch.Tensor:
+    """Reference coordinates of a Lagrange triangle's nodes: vertices, then the
+    midpoints of edges (0, 1), (0, 2), (1, 2) (:class:`LagrangeTri` order)."""
+    xi = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]
+    if order == 2:
+        xi += [[0.5, 0.0], [0.0, 0.5], [0.5, 0.5]]
+    return torch.tensor(xi, dtype=like.dtype, device=like.device)
+
+
+def normal_spring_pressure(support: RobinBC, points: torch.Tensor,
+                           displacement: torch.Tensor) -> torch.Tensor:
+    r"""The follower pressure that can take over a loaded normal support, per face.
+
+    An optional modelling operation; nothing applies it.  Once a normal-only
+    :class:`RobinBC` is put at rest at the loaded shape, this pressure, as a
+    :class:`FollowerPressure` on the same faces, holds the surface in place:
+    :math:`p = k\,(u \cdot n)\,a/A`, with ``u`` the face's mean displacement,
+    ``n`` its deformed unit normal and ``a/A`` its deformed over reference area.
+
+    ``n`` is the facet normal even when ``support`` has a smooth ``normal``: a
+    follower pressure can only act along the facet.
+    ``support`` must be ``normal_only``; ``points`` are reference coordinates
+    ``(n_points, 3)``; ``displacement`` is ``(n_points, 3)`` or ``(3 n_points,)``.
+    Returns one pressure per face, in stiffness units times length.
+    """
+    if not support.normal_only:
+        raise ValueError("normal_spring_pressure applies to a normal-only support")
+    faces = support.face_set.connectivity[:, :3]
+    X = points[faces]
+    x = X + displacement.reshape(-1, 3)[faces]
+    reference = torch.linalg.cross(X[:, 1] - X[:, 0], X[:, 2] - X[:, 0]).norm(dim=1)
+    deformed = torch.linalg.cross(x[:, 1] - x[:, 0], x[:, 2] - x[:, 0])   # n times 2a
+    u = (x - X).mean(dim=1)
+    stiffness = torch.as_tensor(support.stiffness, dtype=points.dtype,
+                                device=points.device).reshape(-1)
+    return stiffness * (u * deformed).sum(dim=1) / reference
+
 
 class DirichletConstraints:
-    """The resolved set of prescribed degrees of freedom.
-
-    Collapses a list of possibly overlapping :class:`DirichletBC` objects into
-    one sorted DOF index array, its prescribed values, and the boolean/float
-    masks the assembler and solver need.
-
-    Duplicated DOFs are accepted only when they agree.  A plain indexed write
-    would silently let the last condition win, and on a GPU "last" is not even
-    well defined, so the extreme values written to each DOF are compared
-    instead and a genuine conflict is an error.
-    """
+    """Sorted prescribed DOFs, values and masks merged from :class:`DirichletBC` objects;
+    a DOF prescribed twice must agree within ``atol``."""
 
     def __init__(self, conditions: Sequence[DirichletBC], n_dofs: int,
                  dtype: torch.dtype, device: torch.device,
@@ -350,9 +431,7 @@ class DirichletConstraints:
         self.mask = torch.zeros(self.n_dofs, dtype=torch.bool, device=device)
         self.mask[self.dofs] = True
         self.free_mask = ~self.mask
-        # Float form of the free mask: multiplying by it is equivalent to
-        # boolean indexing but, unlike indexing, needs no host round trip to
-        # discover the size of the result.
+        # Multiplying by a float mask avoids the host sync of boolean indexing.
         self.free_scale = self.free_mask.to(dtype)
 
     def apply(self, u: torch.Tensor, load_factor: float = 1.0) -> torch.Tensor:

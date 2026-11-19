@@ -1,13 +1,9 @@
-"""Linear algebra for :mod:`torchcor.mechanics`: Krylov solvers and preconditioners.
+"""Krylov solvers for :mod:`torchcor.mechanics`; their preconditioners are in
+:mod:`torchcor.mechanics.preconditioner`.
 
-Numerical work uses tensors on the matrix's device.  The tangent is sparse CSR;
-a dense global stiffness matrix is never formed.  Host decisions are grouped
-at iteration checkpoints.
-
-Because these loops run for thousands of iterations per Newton step, they are
-written to keep the host out of the loop: work vectors are allocated once per
-solve and updated in place, and the convergence test is evaluated on device and
-only *read* every :attr:`KrylovSolver.check_interval` iterations.
+The tangent is sparse CSR on its device; no dense matrix is formed.  Work
+vectors are allocated once per solve and updated in place; the convergence
+test runs on device and is read back only every ``check_interval`` iterations.
 """
 
 from __future__ import annotations
@@ -20,85 +16,12 @@ from typing import Optional
 import numpy as np
 import torch
 
-
-__all__ = [
-    "Preconditioner", "JacobiPreconditioner", "BlockJacobiPreconditioner",
-    "KrylovResult", "KrylovSolver", "ConjugateGradient", "BiCGStab",
-]
+from torchcor.mechanics.preconditioner import (
+    BlockJacobiPreconditioner, JacobiPreconditioner, Preconditioner,
+)
 
 
-class Preconditioner(ABC):
-    """Preconditioner action ``z = M^{-1} r``.
-
-    BiCGStab applies this on the right; preconditioned CG additionally requires
-    a symmetric positive-definite preconditioner.
-
-    ``apply`` accepts an optional ``out`` buffer so that the Krylov loops can
-    allocate their work vectors once per solve instead of once per iteration.
-    """
-
-    @abstractmethod
-    def update(self, assembler, values: torch.Tensor) -> "Preconditioner":
-        ...
-
-    @abstractmethod
-    def apply(self, r: torch.Tensor,
-              out: Optional[torch.Tensor] = None) -> torch.Tensor:
-        ...
-
-
-class JacobiPreconditioner(Preconditioner):
-    """Diagonal (point-Jacobi) scaling."""
-
-    def __init__(self) -> None:
-        self.inv_diag: Optional[torch.Tensor] = None
-
-    def update(self, assembler, values: torch.Tensor) -> "JacobiPreconditioner":
-        d = assembler.diagonal(values)
-        self.inv_diag = torch.where(d.abs() > 0, d, torch.ones_like(d)).reciprocal()
-        return self
-
-    def apply(self, r: torch.Tensor,
-              out: Optional[torch.Tensor] = None) -> torch.Tensor:
-        return torch.mul(self.inv_diag, r, out=out)
-
-
-class BlockJacobiPreconditioner(Preconditioner):
-    """Exact inverse of the 3x3 nodal blocks.
-
-    Elasticity couples the three components at a node strongly, so inverting
-    the nodal block rather than the scalar diagonal cuts the iteration count
-    substantially for the cost of a batched 3x3 inverse.
-
-    Singular blocks are replaced by the identity through ``inv_ex`` and a
-    ``where``, which keeps the whole update on device: testing "did any block
-    fail?" on the host would synchronise once per Newton step for no benefit.
-    """
-
-    def __init__(self, regularisation: float = 1e-12) -> None:
-        self.regularisation = float(regularisation)
-        if not np.isfinite(self.regularisation) or self.regularisation < 0:
-            raise ValueError("regularisation must be finite and non-negative")
-        self.inv_blocks: Optional[torch.Tensor] = None
-
-    def update(self, assembler, values: torch.Tensor) -> "BlockJacobiPreconditioner":
-        B = assembler.nodal_blocks(values)
-        eye = torch.eye(3, dtype=B.dtype, device=B.device)
-        scale = B.diagonal(dim1=-2, dim2=-1).abs().amax(dim=-1).clamp_min(1.0)
-        B = B + self.regularisation * scale[:, None, None] * eye
-
-        inv, info = torch.linalg.inv_ex(B)
-        ok = (info == 0) & torch.isfinite(inv).flatten(1).all(dim=1)
-        self.inv_blocks = torch.where(ok[:, None, None], inv, eye).contiguous()
-        return self
-
-    def apply(self, r: torch.Tensor,
-              out: Optional[torch.Tensor] = None) -> torch.Tensor:
-        rv = r.view(-1, 3, 1)
-        if out is None:
-            return torch.bmm(self.inv_blocks, rv).view(-1)
-        torch.bmm(self.inv_blocks, rv, out=out.view(-1, 3, 1))
-        return out
+__all__ = ["KrylovResult", "KrylovSolver", "ConjugateGradient", "BiCGStab", "GMRES"]
 
 
 @dataclass
@@ -107,9 +30,8 @@ class KrylovResult:
     iterations: int
     residual: float
     converged: bool
-    #: Conjugate gradients met negative curvature and stopped early.  ``x`` is
-    #: then the last iterate before it -- not a solution of the system, but a
-    #: descent direction for the energy, which is what Newton-CG uses it as.
+    #: CG met negative curvature: ``x`` is the last iterate before it, a
+    #: descent direction for Newton-CG rather than a solution.
     truncated: bool = False
 
 
@@ -119,19 +41,11 @@ class KrylovSolver(ABC):
     Parameters
     ----------
     rtol, atol:
-        Tolerances on the **true** residual ``|b - A x|``.  ``rtol`` is not
-        defaulted far below ``1e-8``: driving a Krylov method much lower is not
-        reliably attainable, because the recursively updated residual it
-        iterates on drifts from the true one.  Newton does not need it either --
-        tighter inner solves should be requested only when the outer problem
-        needs them.
+        Tolerances on the true residual ``|b - A x|``.  ``rtol`` much below
+        ``1e-8`` is not reliably attainable (the recursive residual drifts).
     check_interval:
-        How often the convergence test is *read back to the host*.  The test
-        itself is evaluated on device every iteration; only the decision to stop
-        needs a synchronisation, and doing that every iteration is what makes a
-        GPU Krylov loop latency-bound.  Overshooting by at most
-        ``check_interval - 1`` iterations is avoided by freezing converged
-        updates on device until the next host inspection.
+        How often the on-device convergence test is read back to the host;
+        converged updates are frozen on device until then.
     """
 
     def __init__(self, preconditioner: Optional[Preconditioner] = None,
@@ -157,7 +71,6 @@ class KrylovSolver(ABC):
               x0: Optional[torch.Tensor] = None) -> KrylovResult:
         ...
 
-    # ------------------------------------------------------------------ utils
     @staticmethod
     def _true_residual(A: torch.Tensor, b: torch.Tensor,
                        x: torch.Tensor) -> torch.Tensor:
@@ -169,28 +82,16 @@ class KrylovSolver(ABC):
 
     @staticmethod
     def _accept(residual: float, target: float) -> bool:
-        """Success needs a *finite* residual meeting a *finite* target.
-
-        Without the finiteness test an infinite right-hand side gives
-        ``inf <= inf``, which is true, and the solver reports success on a
-        system it never touched.
-        """
+        """Success needs a finite residual meeting a finite target (not ``inf <= inf``)."""
         return np.isfinite(residual) and np.isfinite(target) and residual <= target
 
     def _scale_of(self, b: torch.Tensor) -> Optional[float]:
-        """Magnitude to divide the system by, or ``None`` if it is unsolvable.
-
-        A right-hand side near the overflow threshold has a perfectly
-        representable solution but an unrepresentable *norm*, so working on
-        ``b / max|b|`` is what makes such a system solvable instead of
-        collapsing to ``inf``.  ``A`` is untouched, so conditioning is
-        unchanged; only the reported vector and residual are scaled back.
-        """
+        """``max|b|``, to keep the norm of a huge ``b`` finite; ``None`` if ``b`` is
+        not finite.  ``A`` is not scaled."""
         scale = float(b.abs().amax())
         if not np.isfinite(scale):
-            return None                      # non-finite input: no solution
-        # Bounding the scale by atol also keeps atol/scale representable for
-        # subnormal right-hand sides that already satisfy the absolute test.
+            return None
+        # The atol floor keeps atol/scale representable for subnormal b.
         return 1.0 if scale == 0.0 else max(scale, self.atol)
 
     def _finish(self, A, b, x, iterations, scale, target,
@@ -207,13 +108,7 @@ class KrylovSolver(ABC):
                             allow_success and self._accept(residual, target))
 
     def _due(self, it: int) -> bool:
-        """Whether to read the convergence test back to the host this iteration.
-
-        Every iteration while the count is still small, then periodically: a
-        system that converges in a handful of iterations must not be dragged
-        through a whole interval of useless ones, while a long solve should not
-        stall the host thousands of times.
-        """
+        """Read the test back every iteration at first, then every ``check_interval``."""
         return (it <= self.check_interval or it % self.check_interval == 0
                 or it == self.max_iter)
 
@@ -228,20 +123,11 @@ class KrylovSolver(ABC):
 class ConjugateGradient(KrylovSolver):
     """Preconditioned conjugate gradients for symmetric positive-definite systems.
 
-    CG additionally *requires* definiteness, which symmetrising a tangent does
-    not provide: large deformation, compression, active stress or a pressure
-    load can make a tangent indefinite.  The curvature ``p . A p`` is
-    therefore monitored on device.  When it turns non-positive the solve stops
-    and returns the current iterate, marked ``truncated`` -- the Steihaug rule
-    of line-search Newton-CG (Nocedal & Wright, *Numerical Optimization*,
-    Alg. 7.1; PETSc's ``KSPSTCG``).  Every CG iterate before that point is a
-    descent direction for the energy, whereas the *exact* solution of an
-    indefinite system is not, so this is the direction a Newton method should
-    take there.  If no iterate has been taken yet, the preconditioned residual
-    -- steepest descent -- is returned, as the same rule prescribes.
-
-    Convergence is confirmed against the true residual, not the recursively
-    updated one.
+    The curvature ``p . A p`` is monitored on device; when it turns non-positive
+    (indefinite tangent) the solve stops and returns the current iterate marked
+    ``truncated`` -- the Steihaug rule of Newton-CG (Nocedal and Wright 2006,
+    Alg. 7.1) -- or the preconditioned residual if no step was taken.
+    Convergence is confirmed on the true residual.
     """
 
     def solve(self, A: torch.Tensor, b: torch.Tensor,
@@ -264,7 +150,6 @@ class ConjugateGradient(KrylovSolver):
         if not np.isfinite(res) or self.max_iter == 0:
             return self._finish(A, b, x, 0, scale, target, allow_success=False)
 
-        # Work vectors, allocated once and updated in place from here on.
         z = self.preconditioner.apply(r)
         p = z.clone()
         checkpoint = x.clone()
@@ -289,15 +174,13 @@ class ConjugateGradient(KrylovSolver):
             res_dev = torch.linalg.vector_norm(r)
             running.logical_and_(res_dev > target)
             if self._due(it):
-                # One host transfer carries both the stopping test and the
-                # definiteness test.
+                # One host transfer for the stopping and definiteness tests.
                 res, failed = torch.stack([res_dev, breakdown.to(b.dtype)]).tolist()
                 if not np.isfinite(res):
                     return self._finish(A, b, checkpoint, it, scale, target,
                                         allow_success=False)
                 if failed:
-                    # Newton-CG: the iterate before the bad direction, or
-                    # steepest descent if that iterate is still zero.
+                    # Newton-CG: last iterate, or steepest descent if still zero.
                     direction = x if bool((x != 0).any()) else \
                         self.preconditioner.apply(b - A @ x)
                     result = self._finish(A, b, direction, it, scale, target,
@@ -426,20 +309,12 @@ class _BiCGStabState:
 class BiCGStab(KrylovSolver):
     """Right-preconditioned BiCGStab for a general non-symmetric CSR matrix.
 
-    The recurrence follows the SIAM Templates algorithm (Netlib
-    https://www.netlib.org/templates/cpp/bicgstab.h).  Loss of shadow-residual
-    orthogonality triggers a restart, using rho and its residual norm from the
-    same iteration.  A zero alpha denominator or zero omega before convergence
-    is a breakdown; the solver returns the last inspected iterate with a true
-    residual and a failure flag.  Recursive convergence is always checked
-    against the true residual and restarted when necessary.
-
-    ``use_cuda_graph`` batches iterations into CUDA graph replays for the built-in
-    Jacobi preconditioners.  Matrices and preconditioner values may change between
-    solves; their static graph buffers are updated each time.  Custom
-    preconditioners use the same recurrence eagerly.  Capturing is deferred until
-    a solve exceeds ``check_interval`` iterations, so short solves avoid setup.
-    This changes execution only, not the stopping test or mathematical method.
+    Templates recurrence (Barrett et al. 1994).  Lost shadow-residual
+    orthogonality restarts; a zero alpha denominator or omega before convergence
+    is a breakdown (last inspected iterate, failed).  Convergence is confirmed
+    on the true residual, restarting from it if needed.  ``use_cuda_graph``
+    replays ``check_interval`` iterations as one CUDA graph for the built-in
+    Jacobi preconditioners, once a solve exceeds ``check_interval`` iterations.
     """
 
     max_replacements: int = 8
@@ -523,3 +398,87 @@ class BiCGStab(KrylovSolver):
             else:
                 checkpoint.copy_(v["x"])
         return self._finish(A, b, v["x"], iterations, scale, target)
+
+
+class GMRES(KrylovSolver):
+    """Restarted, right-preconditioned GMRES(m) for a general non-symmetric CSR matrix.
+
+    Saad and Schultz (1986); Saad (2003), Alg. 9.5.  Minimises the residual over
+    each cycle with no breakdown short of the exact solution, at the cost of
+    ``restart + 1`` basis vectors.  Classical Gram-Schmidt twice (Giraud et al.
+    2005) on device; Givens rotations on the host, one transfer per iteration.
+    Each cycle's result is confirmed on the true residual.
+    """
+
+    def __init__(self, preconditioner: Optional[Preconditioner] = None,
+                 rtol: float = 1e-8, atol: float = 1e-14,
+                 max_iter: int = 5000, check_interval: int = 10,
+                 restart: int = 30) -> None:
+        super().__init__(preconditioner, rtol, atol, max_iter, check_interval)
+        if not isinstance(restart, (int, np.integer)) or restart < 1:
+            raise ValueError("restart must be a positive integer")
+        self.restart = int(restart)
+
+    def solve(self, A, b, x0=None):
+        scale = self._scale_of(b)
+        if scale is None:
+            return KrylovResult(torch.zeros_like(b), 0, float("inf"), False)
+        if scale != 1.0:
+            b = b/scale
+            x0 = None if x0 is None else x0/scale
+        x = torch.zeros_like(b) if x0 is None else x0.clone()
+        target = self._target(b, scale)
+        m = self.restart
+        V = torch.empty(m + 1, b.shape[0], dtype=b.dtype, device=b.device)
+        z = torch.empty_like(b)
+        iterations = 0
+        while True:
+            r = b - A @ x
+            beta = float(torch.linalg.vector_norm(r))
+            if self._accept(beta, target):
+                break
+            if not np.isfinite(beta) or iterations >= self.max_iter:
+                return self._finish(A, b, x, iterations, scale, target, allow_success=False)
+            V[0] = r / beta
+            H = np.zeros((m + 1, m))
+            cs, sn = np.zeros(m), np.zeros(m)
+            g = np.zeros(m + 1)
+            g[0] = beta
+            k = 0
+            for j in range(m):
+                self.preconditioner.apply(V[j], out=z)
+                w = A @ z
+                basis = V[:j + 1]
+                h = torch.mv(basis, w)
+                w -= torch.mv(basis.T, h)
+                h2 = torch.mv(basis, w)                 # second pass: keeps V orthonormal
+                w -= torch.mv(basis.T, h2)
+                h += h2
+                norm = torch.linalg.vector_norm(w)
+                column = torch.cat([h, norm.reshape(1)]).tolist()
+                iterations += 1
+                k = j + 1
+                if not np.all(np.isfinite(column)):
+                    return self._finish(A, b, x, iterations, scale, target, allow_success=False)
+                H[:j + 2, j] = column
+                for i in range(j):                      # earlier rotations on the new column
+                    H[i, j], H[i + 1, j] = (cs[i]*H[i, j] + sn[i]*H[i + 1, j],
+                                            -sn[i]*H[i, j] + cs[i]*H[i + 1, j])
+                denominator = np.hypot(H[j, j], H[j + 1, j])
+                cs[j], sn[j] = ((1.0, 0.0) if denominator == 0.0 else
+                                (H[j, j]/denominator, H[j + 1, j]/denominator))
+                H[j, j], H[j + 1, j] = cs[j]*H[j, j] + sn[j]*H[j + 1, j], 0.0
+                g[j], g[j + 1] = cs[j]*g[j], -sn[j]*g[j]
+                happy = column[-1] <= np.finfo(float).eps*beta     # exact solution in the basis
+                if happy or self._accept(abs(g[j + 1]), target) or iterations >= self.max_iter:
+                    break
+                V[j + 1] = w / norm
+            # Back-substitution on the triangular part, then x += M^-1 V y.
+            y = np.zeros(k)
+            for i in range(k - 1, -1, -1):
+                if H[i, i] == 0.0:
+                    return self._finish(A, b, x, iterations, scale, target, allow_success=False)
+                y[i] = (g[i] - H[i, i + 1:k] @ y[i + 1:]) / H[i, i]
+            update = torch.mv(V[:k].T, torch.as_tensor(y, dtype=b.dtype, device=b.device))
+            x += self.preconditioner.apply(update)
+        return self._finish(A, b, x, iterations, scale, target)

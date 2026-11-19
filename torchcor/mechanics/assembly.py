@@ -1,26 +1,21 @@
 """Global assembly for :mod:`torchcor.mechanics`.
 
-Turns element-level constitutive response into the global force imbalance
-``R(u) = f_int(u) - f_ext(u)`` and its consistent tangent.
-
-Two pieces:
-
-* :class:`SparseAssembler` owns the sparsity pattern.  It is built once from
-  the connectivity; assembly thereafter is a single scatter-add into the value
-  array, which is the only shape this operation has that a GPU likes.
-* :class:`FiniteStrainProblem` evaluates the constitutive response.  Every
-  kernel is a batched ``einsum`` over a chunk of elements -- there is no Python
-  loop over elements or nodes anywhere in the hot path; the chunk loop exists
-  only to bound peak memory and is a handful of iterations.
+:class:`SparseAssembler` owns the fixed CSR pattern; assembly is one
+scatter-add into its value array.  :class:`FiniteStrainProblem` evaluates
+``R(u) = f_int(u) - f_ext(u)`` and its consistent tangent with batched
+``einsum`` kernels over element chunks (the chunk loop only bounds memory).
 """
 
 from __future__ import annotations
 
+import contextlib
 from dataclasses import dataclass, replace
 from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 import torch
+
+from torchcor.mechanics import algebra
 
 from torchcor.mechanics.boundary import (
     DirichletBC, DirichletConstraints, FollowerPressure, RobinBC,
@@ -33,15 +28,8 @@ from torchcor.mechanics.mesh import Mesh
 
 @dataclass
 class AssemblyInfo:
-    """Scalar diagnostics of one assembly, held **on device**.
-
-    Keeping them as tensors lets the caller choose when to synchronise, and how
-    much to carry across in one go.  :meth:`resolve` performs exactly one host
-    transfer for every scalar an assembly produced, optionally folding in extra
-    device scalars the caller needs at the same moment (a line-search
-    directional derivative, say), so a Newton iteration costs one stall rather
-    than five.
-    """
+    """Scalar diagnostics of one assembly, held on device; :meth:`resolve` fetches
+    them, plus any extra device scalars, in a single host transfer."""
 
     min_jacobian: torch.Tensor
     internal_norm: torch.Tensor
@@ -63,69 +51,98 @@ class AssemblyInfo:
 class SparseAssembler:
     """Fixed-pattern CSR assembler for one or more connectivity blocks.
 
-    The (row, col) pattern of every element/face block is built once; assembly
-    then reduces to a single ``index_add_`` into the value array, which is the
-    only GPU-friendly way to do repeated FE assembly.
-
     Parameters
     ----------
     n_dofs:
-        Global number of degrees of freedom.
+        Global number of dofs, three per node.
     connectivities:
-        One ``(n_blocks, n_nodes)`` node table per contribution (e.g. volume
-        elements, then pressure faces).  ``scatter(i)`` returns the map for the
-        ``i``-th table.
+        One ``(n_blocks, n_nodes)`` node table per contribution (volume
+        elements, then faces); ``scatter(i)`` is the map of the ``i``-th.
     """
 
     def __init__(self, n_dofs: int, connectivities: Sequence[torch.Tensor],
                  device: torch.device) -> None:
         self.n_dofs = int(n_dofs)
         self.device = device
+        if self.n_dofs % 3:
+            raise ValueError("n_dofs must be three displacement components per node")
+        n_nodes = self.n_dofs // 3
+        tables = [torch.as_tensor(c, dtype=torch.long, device=device) for c in connectivities]
+        comps = torch.arange(3, device=device)
+        self.element_dofs: List[torch.Tensor] = [
+            (3 * c[:, :, None] + comps).reshape(c.shape[0], -1).contiguous() for c in tables]
 
-        keys: List[torch.Tensor] = []
-        sizes: List[int] = []
-        self.element_dofs: List[torch.Tensor] = []
+        # Pattern on node pairs: each coupled pair is a full 3x3 block and a
+        # node's three rows share its neighbour list.  Pair ``p`` (row ``a``,
+        # neighbour ``b`` at ``rank``) holds ``(3a+i, 3b+j)`` at
+        # ``base[p] + i stride[p] + j``, in standard CSR order.
+        keys = torch.cat([(c[:, :, None] * n_nodes + c[:, None, :]).reshape(-1)
+                          for c in tables])
+        keys, inverse = torch.unique(keys, sorted=True, return_inverse=True)
+        node_row = torch.div(keys, n_nodes, rounding_mode="floor")
+        node_col = keys - node_row * n_nodes
+        degree = torch.bincount(node_row, minlength=n_nodes)
+        first = torch.cumsum(degree, 0) - degree               # first pair of each node row
+        rank = torch.arange(keys.numel(), device=device) - first[node_row]
+        self._pairs = keys                                     # for the transpose
+        self._base = 9 * first[node_row] + 3 * rank
+        self._stride = 3 * degree[node_row]
+        self.nnz = 9 * int(keys.numel())
+        # int32 positions halve the scatter maps (one per element-matrix entry).
+        self._index_dtype = torch.int32 if self.nnz < 2 ** 31 else torch.long
 
-        for conn in connectivities:
-            conn = torch.as_tensor(conn, dtype=torch.long, device=device)
-            comps = torch.arange(3, device=device)
-            edofs = (3 * conn[:, :, None] + comps[None, None, :]).reshape(conn.shape[0], -1)
-            self.element_dofs.append(edofs.contiguous())
+        dof_degree = (3 * degree).repeat_interleave(3)          # entries in each dof row
+        self.crow_indices = torch.cat([torch.zeros(1, dtype=torch.long, device=device),
+                                       torch.cumsum(dof_degree, 0)])
+        # Column of every entry: row (a, i) lists 3b + j over a's pairs, for each i.
+        offset = (torch.arange(self.nnz, device=device)
+                  - self.crow_indices[:-1].repeat_interleave(dof_degree))
+        offset += (3 * first).repeat_interleave(3).repeat_interleave(dof_degree)
+        self.cols = (3 * node_col[:, None] + comps).reshape(-1)[offset]
+        del offset
 
-            nd = edofs.shape[1]
-            rows = edofs[:, :, None].expand(-1, -1, nd).reshape(-1)
-            cols = edofs[:, None, :].expand(-1, nd, -1).reshape(-1)
-            keys.append(rows * self.n_dofs + cols)
-            sizes.append(rows.numel())
+        self.scatter_maps: List[torch.Tensor] = []
+        done = 0
+        for c in tables:
+            k = c.shape[1]
+            pairs = inverse[done:done + c.shape[0] * k * k].view(-1, k, k)
+            done += pairs.numel()
+            self.scatter_maps.append(self._scatter_map(pairs))
+        del inverse
 
-        all_keys = torch.cat(keys) if len(keys) > 1 else keys[0]
-        uniq, inverse = torch.unique(all_keys, sorted=True, return_inverse=True)
-        del all_keys, keys
-        self._keys = uniq
+        # The diagonal 3x3 nodal blocks, for block Jacobi and the diagonal.
+        diagonal = torch.nonzero(node_row == node_col, as_tuple=False).reshape(-1)
+        block = (self._base[diagonal, None, None] + comps[:, None] * self._stride[diagonal, None, None]
+                 + comps)                                       # (nodes, i, j)
+        self._blk_pos = block.reshape(-1)
+        self._blk_node = node_row[diagonal].repeat_interleave(9)
+        self._blk_i = comps.repeat_interleave(3).repeat(diagonal.numel())
+        self._blk_j = comps.repeat(3 * diagonal.numel())
+        self._diag_pos = block.diagonal(dim1=1, dim2=2).reshape(-1)
+        self._diag_rows = (3 * node_row[diagonal, None] + comps).reshape(-1)
         self._transpose_perm: Optional[torch.Tensor] = None
-
-        self.rows = torch.div(uniq, self.n_dofs, rounding_mode="floor")
-        self.cols = uniq - self.rows * self.n_dofs
-        self.nnz = int(uniq.numel())
-        self.scatter_maps = list(torch.split(inverse, sizes))
-
-        counts = torch.bincount(self.rows, minlength=self.n_dofs)
-        self.crow_indices = torch.cat([
-            torch.zeros(1, dtype=torch.long, device=device), counts.cumsum(0)])
-
-        # Nodal 3x3 block structure, for the block-Jacobi preconditioner.
-        node_r = torch.div(self.rows, 3, rounding_mode="floor")
-        node_c = torch.div(self.cols, 3, rounding_mode="floor")
-        blk = node_r == node_c
-        self._blk_pos = torch.nonzero(blk, as_tuple=False).reshape(-1)
-        self._blk_node = node_r[blk]
-        self._blk_i = self.rows[blk] - 3 * self._blk_node
-        self._blk_j = self.cols[blk] - 3 * self._blk_node
-
-        self._diag_pos = torch.nonzero(self.rows == self.cols, as_tuple=False).reshape(-1)
         self._constraint_ready = False
 
-    # ---------------------------------------------------------------- assembly
+    def _scatter_map(self, pairs: torch.Tensor, chunk: int = 1 << 18) -> torch.Tensor:
+        """Positions of the entries of ``(m, k, k)`` element node-pair tables, in
+        local-matrix order (node s, component i, node t, component j)."""
+        m, k = pairs.shape[0], pairs.shape[1]
+        comps = torch.arange(3, device=self.device)
+        out = torch.empty(m, k, 3, k, 3, dtype=self._index_dtype, device=self.device)
+        for s0 in range(0, m, chunk):
+            p = pairs[s0:s0 + chunk]
+            out[s0:s0 + chunk] = (self._base[p][:, :, None, :, None]
+                                  + comps[:, None, None] * self._stride[p][:, :, None, :, None]
+                                  + comps)
+        return out.reshape(-1)
+
+    @property
+    def rows(self) -> torch.Tensor:
+        """Row of every stored entry; built on demand, it is the size of the matrix."""
+        return torch.repeat_interleave(
+            torch.arange(self.n_dofs, device=self.device),
+            self.crow_indices[1:] - self.crow_indices[:-1])
+
     def scatter(self, index: int) -> torch.Tensor:
         return self.scatter_maps[index]
 
@@ -143,20 +160,14 @@ class SparseAssembler:
             self.crow_indices, self.cols, values,
             size=(self.n_dofs, self.n_dofs), check_invariants=False)
 
-    # ------------------------------------------------------------- constraints
     def set_constrained(self, constrained: torch.Tensor) -> None:
         """Register the constrained-dof mask used by :meth:`apply_constraints`."""
         self._off_mask = constrained[self.rows] | constrained[self.cols]
-        self._diag_constrained = self._diag_pos[constrained[self.rows[self._diag_pos]]]
+        self._diag_constrained = self._diag_pos[constrained[self._diag_rows]]
         self._constraint_ready = True
 
     def apply_constraints(self, values: torch.Tensor) -> torch.Tensor:
-        """Zero constrained rows/columns and put 1 on their diagonal (in place).
-
-        ``masked_fill_`` rather than ``values[mask] = 0``: boolean *indexing*
-        has to learn the size of its result, which forces a device-to-host
-        transfer on every Newton step.
-        """
+        """Zero constrained rows/columns, 1 on their diagonal; in place, no host sync."""
         if not self._constraint_ready:
             raise RuntimeError("call set_constrained() before apply_constraints()")
         values.masked_fill_(self._off_mask, 0.0)
@@ -167,22 +178,31 @@ class SparseAssembler:
     def transpose_perm(self) -> torch.Tensor:
         """Permutation ``P`` with ``values[P]`` the value array of ``A^T``.
 
-        Finite-element patterns are structurally symmetric, so the transposed
-        key of every stored entry is itself stored; the permutation is found
-        once by a binary search and reused by every Newton step.
+        Needs a structurally symmetric pattern; built once by binary search
+        over node pairs.  Entry ``(3a+i, 3b+j)`` of pair ``(a, b)`` maps to
+        ``(3b+j, 3a+i)`` of pair ``(b, a)``.
         """
         if self._transpose_perm is None:
-            key_t = self.cols * self.n_dofs + self.rows
-            perm = torch.searchsorted(self._keys, key_t)
-            if not bool((self._keys[perm] == key_t).all()):
+            n_nodes = self.n_dofs // 3
+            row = torch.div(self._pairs, n_nodes, rounding_mode="floor")
+            swapped = (self._pairs - row * n_nodes) * n_nodes + row
+            partner = torch.searchsorted(self._pairs, swapped)
+            if not bool((self._pairs[partner.clamp_max(self._pairs.numel() - 1)]
+                         == swapped).all()):
                 raise RuntimeError("sparsity pattern is not structurally symmetric")
+            comps = torch.arange(3, device=self.device)
+            i, j = comps[:, None], comps[None, :]
+            here = (self._base[:, None, None] + i * self._stride[:, None, None] + j).reshape(-1)
+            there = (self._base[partner, None, None] + j * self._stride[partner, None, None]
+                     + i).reshape(-1)
+            perm = torch.empty(self.nnz, dtype=self._index_dtype, device=self.device)
+            perm[here] = there.to(self._index_dtype)
             self._transpose_perm = perm
         return self._transpose_perm
 
-    # ---------------------------------------------------------------- extracts
     def diagonal(self, values: torch.Tensor) -> torch.Tensor:
         d = torch.zeros(self.n_dofs, dtype=values.dtype, device=self.device)
-        d[self.rows[self._diag_pos]] = values[self._diag_pos]
+        d[self._diag_rows] = values[self._diag_pos]
         return d
 
     def nodal_blocks(self, values: torch.Tensor) -> torch.Tensor:
@@ -194,49 +214,47 @@ class SparseAssembler:
 
 
 def volume_quadrature_order(order: int, element=LagrangeHex) -> int:
-    """Gauss points per axis for the volume terms of an order-``order`` cell.
-
-    Each element family answers for its own rule: a cube's Gauss rule and a
-    simplex's collapsed rule reach different degrees from the same count.
-    Public because a caller that samples the same points -- a spatially varying
-    material frame, say -- has to agree with the assembly about which they are.
-    """
+    """Gauss points per axis for the volume terms of an order-``order`` cell; public
+    so callers sampling the same points (e.g. a fibre field) agree with assembly."""
     return element.volume_quadrature(int(order))
 
 
 class FiniteStrainProblem:
-    """Total-Lagrangian quasi-static finite-strain problem on a hexahedral mesh.
+    """Total-Lagrangian quasi-static finite-strain problem.
 
-    Assembles the residual
-
-    .. math::  R(u) = f^{\\mathrm{int}}(u) - f^{\\mathrm{ext}}(u)
-
-    and its consistent tangent.  Incompressibility is imposed through an
-    mixed pressure space of complete degree p-1, integrated with the material
-    on the same full quadrature rule. Local pressure and dilatation elimination
-    gives a displacement system at each augmented-Lagrangian iteration.
+    Assembles ``R(u) = f_int(u) - f_ext(u)`` and its consistent tangent.
+    Incompressibility uses a mixed pressure space of complete degree p-1 on the
+    material's quadrature rule, eliminated locally, with augmented-Lagrangian
+    multiplier updates.
 
     Parameters
     ----------
-    mesh:
-        Mesh; also fixes the element family and order.
-    material:
-        Constitutive law, evaluated in the local material frame.
+    mesh, material:
+        Mesh (fixes element family and order); constitutive law in fibre axes.
     axes:
-        Material (fibre) frame.  ``None`` means the frame coincides with the
-        global axes, and the rotation is skipped entirely.
+        Fibre frame; ``None`` means the global axes (no rotation).
     bulk_modulus:
-        Augmented Lagrangian penalty ``kappa``.  Only affects conditioning and
-        the convergence rate of the multiplier update, not the converged answer,
-        because the multiplier field absorbs the remaining pressure.
-    dirichlet:
-        Prescribed-displacement conditions.
-    pressures:
-        Follower pressure loads.
+        Augmented-Lagrangian penalty ``kappa``; affects conditioning, not the
+        converged answer.  ``None`` leaves incompressibility to the material.
+    dirichlet, pressures, robin:
+        Prescribed displacements, follower pressures, Robin supports.
     chunk_size:
-        Number of elements processed per batched kernel; caps peak memory of the
-        tangent evaluation.
+        Elements per batched kernel; caps peak memory.
+    tangent_dtype:
+        Optional precision of the whole tangent branch (material tangent, frame
+        rotation, element contraction), run on a copy of the material refreshed
+        at every evaluation.  Stress, residual and CSR values keep the mesh
+        dtype, so float32 on a float64 mesh gives an approximate Newton tangent
+        against an exact force balance; element stiffnesses stay in it until
+        they are added to the CSR values.  ``None`` uses the mesh dtype.
+    compile:
+        ``torch.compile`` the element kernel and run it on equal batches of at
+        most ``COMPILED_BATCH_ENTRIES`` element-stiffness entries (``chunk_size``
+        unused): several times faster on large meshes, at the cost of a one-off
+        compilation per batch.
     """
+
+    COMPILED_BATCH_ENTRIES = 1 << 27     # 0.5 GiB of float32 element stiffness per batch
 
     def __init__(
         self,
@@ -254,6 +272,8 @@ class FiniteStrainProblem:
         quadrature_order: Optional[int] = None,
         surface_quadrature_order: Optional[int] = None,
         quadrature_rule=None,
+        tangent_dtype: Optional[torch.dtype] = None,
+        compile: bool = False,
     ) -> None:
         self.mesh = mesh
         self.material = material
@@ -265,9 +285,7 @@ class FiniteStrainProblem:
         if not mesh.dtype.is_floating_point:
             raise TypeError(f"mesh dtype must be a floating type, got {mesh.dtype}")
 
-        # Everything the problem holds is moved onto the mesh's device once, at
-        # construction.  Boundary data built on another device would otherwise
-        # force a transfer on every assembly, silently, inside the hot loop.
+        # Move boundary data to the mesh device once, not on every assembly.
         self.dirichlet = list(dirichlet)
         on_device = lambda bc: (bc if bc.face_set.connectivity.device == mesh.device
                                 else replace(bc, face_set=bc.face_set.to(mesh.device)))
@@ -277,6 +295,12 @@ class FiniteStrainProblem:
         self.viscosity = float(viscosity)
 
         self.dtype = mesh.dtype
+        if tangent_dtype not in (None, torch.float32, torch.float64):
+            raise ValueError("tangent_dtype must be None, torch.float32 or torch.float64")
+        self.tangent_dtype = tangent_dtype
+        self.compile = bool(compile)
+        self._compiled_elements = None
+        self._tangent_oriented = None
         self.device = mesh.device
         self.n_dofs = mesh.n_dofs
 
@@ -296,17 +320,12 @@ class FiniteStrainProblem:
 
         self.dNdX_full, self.w_full = self._reference_geometry(self.elem_full)
 
-        # The constitutive behaviour is composed, not implemented here: the
-        # material knows which frame it is written in, and incompressibility is
-        # its own model with its own multiplier field.
         self.oriented = OrientedMaterial(
             material, axes, self.dtype, self.device,
             batch_shape=(mesh.n_cells, self.elem_full.N.shape[0]),
-            reference_points=(torch.einsum("qa,eai->eqi", self.elem_full.N, self.X[self.cells])
+            reference_points=(algebra.einsum("qa,eai->eqi", self.elem_full.N, self.X[self.cells])
                               if axes is not None and any(callable(v) for v in
                                   (axes.f, axes.s, axes.n)) else None))
-        # ``None`` leaves incompressibility to the material itself, e.g. a law
-        # carrying its own volumetric penalty.
         self.volumetric = None if bulk_modulus is None else AugmentedLagrangian(
             bulk_modulus, self.elem_full.points, self.w_full, order - 1)
         self.axes = axes
@@ -314,12 +333,12 @@ class FiniteStrainProblem:
         self._setup_constraints()
         self._setup_assembler()
         self._eye3 = torch.eye(3, dtype=self.dtype, device=self.device)
-        # d(eta*Edot)/d(Edot): the minor-symmetriser, since the assembly
-        # contracts it with an unsymmetrised gradient operator on both sides.
+        self._tangent_eye3 = self._eye3.to(tangent_dtype or self.dtype)
+        # d(eta*Edot)/d(Edot): minor-symmetriser (gradient operators are unsymmetrised).
         eye = self._eye3
         self._viscous_tangent = (self.viscosity*0.5*(
-            torch.einsum("ik,jl->ijkl", eye, eye)
-            + torch.einsum("il,jk->ijkl", eye, eye))).reshape(9, 9)
+            algebra.einsum("ik,jl->ijkl", eye, eye)
+            + algebra.einsum("il,jk->ijkl", eye, eye))).reshape(9, 9)
         self._setup_linear_terms()
 
     def __repr__(self) -> str:  # pragma: no cover - cosmetic
@@ -327,28 +346,57 @@ class FiniteStrainProblem:
                 f"{self.n_dofs} DOF, {self.material!r}, "
                 f"device={self.device}, dtype={self.dtype})")
 
-    # -------------------------------------------------------------- geometry
     def _reference_geometry(self, elem) -> Tuple[torch.Tensor, torch.Tensor]:
         Xe = self.X[self.cells]                                   # (ne, nen, 3)
-        J0 = torch.einsum("eaI,qaj->eqIj", Xe, elem.dN)           # dX_I / dxi_j
+        J0 = algebra.einsum("eaI,qaj->eqIj", Xe, elem.dN)           # dX_I / dxi_j
         detJ0 = torch.linalg.det(J0)
         if not bool((torch.isfinite(detJ0) & (detJ0 > 0)).all()):
             raise ValueError("mesh contains inverted or degenerate elements "
                              f"(min |J| = {float(detJ0.min()):.3e})")
         invJ0 = torch.linalg.inv(J0)
-        dNdX = torch.einsum("qaj,eqjI->eqaI", elem.dN, invJ0)
+        dNdX = algebra.einsum("qaj,eqjI->eqaI", elem.dN, invJ0)
         w = elem.weights[None, :] * detJ0
         return dNdX.contiguous(), w.contiguous()
+
+    def set_reference(self, points: torch.Tensor) -> "FiniteStrainProblem":
+        """Change reference coordinates, keeping the connectivity and CSR pattern.
+
+        Refreshes geometry, material frames, volume multipliers, mass and support
+        matrices; boundary sets and materials must be unchanged.  Invalid geometry
+        leaves the old state intact.  Used by inverse elastostatics.
+        """
+        points = torch.as_tensor(points, dtype=self.dtype, device=self.device)
+        if points.shape != self.X.shape or not bool(torch.isfinite(points).all()):
+            raise ValueError("reference points must be finite and match the mesh shape")
+        old = self.X
+        self.X = points.contiguous()
+        try:
+            gradients, weights = self._reference_geometry(self.elem_full)
+            oriented = OrientedMaterial(
+                self.material, self.axes, self.dtype, self.device,
+                batch_shape=(self.mesh.n_cells, self.elem_full.N.shape[0]),
+                reference_points=(algebra.einsum(
+                    "qa,eai->eqi", self.elem_full.N, self.X[self.cells])
+                    if self.axes is not None and any(callable(v) for v in
+                        (self.axes.f, self.axes.s, self.axes.n)) else None))
+            volumetric = (None if self.volumetric is None else AugmentedLagrangian(
+                self.volumetric.kappa, self.elem_full.points, weights, self.mesh.order - 1))
+        except Exception:
+            self.X = old
+            raise
+        self.mesh.points = self.X
+        self.dNdX_full, self.w_full = gradients, weights
+        self.oriented, self.volumetric = oriented, volumetric
+        self._tangent_oriented = None
+        self._setup_linear_terms()
+        return self
 
     def reference_volume(self) -> float:
         return float(self.w_full.sum())
 
-    # -------------------------------------------------------- material frame
-    # ------------------------------------------------------------ constraints
     def _setup_constraints(self) -> None:
         self.constraints = DirichletConstraints(
             self.dirichlet, self.n_dofs, self.dtype, self.device, self.bc_atol)
-        # Kept as attributes for convenience; the constraint object owns them.
         self.constrained_dofs = self.constraints.dofs
         self.constrained_values = self.constraints.values
         self.constrained_mask = self.constraints.mask
@@ -357,7 +405,6 @@ class FiniteStrainProblem:
     def apply_dirichlet(self, u: torch.Tensor, load_factor: float = 1.0) -> torch.Tensor:
         return self.constraints.apply(u, load_factor)
 
-    # -------------------------------------------------------------- assembler
     def _setup_assembler(self) -> None:
         blocks = ([self.cells]
                   + [bc.face_set.connectivity for bc in self.pressures]
@@ -365,14 +412,8 @@ class FiniteStrainProblem:
         self.assembler = SparseAssembler(self.n_dofs, blocks, self.device)
         self.assembler.set_constrained(self.constrained_mask)
 
-    # ------------------------------------------------------- constant matrices
     def _setup_linear_terms(self) -> None:
-        """Assemble the matrices that never change: mass, and Robin support.
-
-        Inertia and a Robin condition are both linear and both integrated over
-        the *reference* configuration, so each is assembled once here and
-        reused at every step, rather than rebuilt inside the Newton loop.
-        """
+        """Assemble the constant mass and Robin support matrices once (reference config)."""
         self.mass = self._mass_values() if self.density else None
         self.stiffness_support = None
         self.damping_support = None
@@ -387,15 +428,44 @@ class FiniteStrainProblem:
             self.assembler.accumulate(damping, block, Ce)
         self.stiffness_support = stiffness
         self.damping_support = damping if bool(damping.any()) else None
+        self._setup_support_rest()
+
+    def _setup_support_rest(self) -> None:
+        """Constant force ``sum K_bc rest_bc``: a support acting on ``u - rest`` is
+        its reference form less this."""
+        self.support_rest_force = None
+        first = 1 + len(self.pressures)
+        for block, bc in enumerate(self.robin, start=first):
+            if bc.rest is None:
+                continue
+            rest = bc.rest.reshape(-1).to(device=self.device, dtype=self.dtype)
+            if rest.numel() != self.n_dofs or not bool(torch.isfinite(rest).all()):
+                raise ValueError(f"support {bc.name!r}: rest must be {self.n_dofs} finite values")
+            values = self.assembler.new_values(self.dtype)
+            self.assembler.accumulate(values, block, bc.matrices(self.X, self.face_elem)[0])
+            force = self.assembler.to_csr(values) @ rest
+            self.support_rest_force = (force if self.support_rest_force is None
+                                       else self.support_rest_force + force)
+
+    def anchor_supports(self, displacement: torch.Tensor, names=None) -> None:
+        """Put Robin supports at rest at ``displacement`` instead of the reference.
+
+        Chosen by ``name`` (all if ``None``); each then acts on ``u - displacement``,
+        e.g. a pericardium at rest at end-diastole.  The tangent is unchanged.
+        """
+        chosen = [bc for bc in self.robin if names is None or bc.name in names]
+        missing = set(names or ()) - {bc.name for bc in self.robin}
+        if missing:
+            raise KeyError(f"no support named {sorted(missing)}; this problem has "
+                           f"{[bc.name for bc in self.robin]}")
+        rest = displacement.detach().reshape(-1).to(device=self.device, dtype=self.dtype).clone()
+        for bc in chosen:
+            bc.rest = rest
+        self._setup_support_rest()
 
     def _mass_values(self) -> torch.Tensor:
-        """Consistent mass matrix, in the assembler's value layout.
-
-        Integrated on its own rule: the mass integrand carries the geometry
-        determinant as well as two shape functions, so it needs a higher degree
-        than the nonlinear terms, and it is assembled once rather than every
-        Newton iteration.  On affine cells the two rules agree.
-        """
+        """Consistent mass matrix in the assembler's value layout, on its own
+        higher-degree rule (the integrand carries ``det J0``)."""
         values = self.assembler.new_values(self.dtype)
         order = self.mesh.order
         elem = self.mesh.cell_element(order, self.mesh.cell_element.mass_quadrature(
@@ -403,11 +473,9 @@ class FiniteStrainProblem:
         N = elem.N
         for start in range(0, self.mesh.n_cells, self.chunk_size):
             sl = slice(start, min(start + self.chunk_size, self.mesh.n_cells))
-            # Only the determinant of the reference map, not its inverse or the
-            # physical gradients: mass needs neither, and on a large mesh at
-            # this rule they would be the largest arrays in the assembly.
-            J0 = torch.einsum("eaI,qaj->eqIj", self.X[self.cells[sl]], elem.dN)
-            gram = self.density*torch.einsum(
+            # det J0 only: dNdX at this rule would be the largest arrays here.
+            J0 = algebra.einsum("eaI,qaj->eqIj", self.X[self.cells[sl]], elem.dN)
+            gram = self.density*algebra.einsum(
                 "eq,qa,qb->eab", elem.weights[None, :]*torch.linalg.det(J0), N, N)
             Me = (gram[:, :, None, :, None]
                   * self._eye3[None, None, :, None, :]).reshape(
@@ -418,60 +486,68 @@ class FiniteStrainProblem:
                 Me.reshape(-1))
         return values
 
-    # --------------------------------------------------------------- kernels
     def _contribution(self, F, S, D9, dNdX, w, tangent, rate=None):
         """Element force (and stiffness) for one stress measure and quadrature rule.
 
-        ``rate`` adds a second tangent branch ``(D, F_trial)`` whose trial side
-        uses ``F_trial`` instead of ``F``: a rate-dependent stress is linear in
-        the velocity, and the velocity depends on the displacement through the
-        time integrator, so its trial operator is built from a different
-        deformation gradient than the test one.
+        ``rate = (D, F_trial)`` adds a rate-dependent tangent branch whose trial
+        side uses ``F_trial``, since the velocity depends on ``u`` through the
+        time integrator.  The stiffness is returned in ``tangent_dtype``.
         """
-        P = torch.einsum("eqiI,eqIJ->eqiJ", F, S)
-        fe = torch.einsum("eq,eqiJ,eqaJ->eai", w, P, dNdX)
+        P = algebra.einsum("eqiI,eqIJ->eqiJ", F, S)
+        fe = algebra.einsum("eq,eqiJ,eqaJ->eai", w, P, dNdX)
         if not tangent:
             return fe, None
 
+        mixed = self.tangent_dtype is not None and self.tangent_dtype != F.dtype
+        if mixed:
+            F, S, D9, dNdX, w = (field.to(self.tangent_dtype)
+                                 for field in (F, S, D9, dNdX, w))
+
         ne, nq, nen = dNdX.shape[0], dNdX.shape[1], dNdX.shape[2]
-        M = torch.einsum("eqiI,eqaJ->eqaiIJ", F, dNdX).reshape(ne, nq, nen * 3, 9)
-        T = torch.einsum("eqAm,eqmn->eqAn", M, D9)
-        K = torch.einsum("eq,eqAn,eqBn->eAB", w, T, M)
+        M = algebra.einsum("eqiI,eqaJ->eqaiIJ", F, dNdX).reshape(ne, nq, nen * 3, 9)
+        T = algebra.einsum("eqAm,eqmn->eqAn", M, D9)
+        K = algebra.einsum("eq,eqAn,eqBn->eAB", w, T, M)
 
         if rate is not None:
             D9_rate, F_trial = rate
-            B = torch.einsum("eqiI,eqaJ->eqaiIJ", F_trial, dNdX
+            if mixed:
+                D9_rate, F_trial = D9_rate.to(self.tangent_dtype), F_trial.to(self.tangent_dtype)
+            B = algebra.einsum("eqiI,eqaJ->eqaiIJ", F_trial, dNdX
                              ).reshape(ne, nq, nen * 3, 9)
-            K = K + torch.einsum("eq,eqAn,eqBn->eAB", w,
-                                 torch.einsum("eqAm,mn->eqAn", M, D9_rate), B)
+            K = K + algebra.einsum("eq,eqAn,eqBn->eAB", w,
+                                 algebra.einsum("eqAm,mn->eqAn", M, D9_rate), B)
 
-        G = torch.einsum("eqaI,eqIJ,eqbJ->eqab", dNdX, S, dNdX)
-        Kg = torch.einsum("eq,eqab->eab", w, G)
+        G = algebra.einsum("eqaI,eqIJ,eqbJ->eqab", dNdX, S, dNdX)
+        Kg = algebra.einsum("eq,eqab->eab", w, G)
         K.view(ne, nen, 3, nen, 3).add_(
-            Kg[:, :, None, :, None] * self._eye3[None, None, :, None, :])
+            Kg[:, :, None, :, None] * self._tangent_eye3[None, None, :, None, :])
+        if mixed and rate is None:
+            # Symmetrise only the conservative internal stiffness; follower
+            # loads (assembled separately) and viscous tangents stay nonsymmetric.
+            K = 0.5 * (K + K.mT)
         return fe, K
 
     def _deformation_gradient(self, xe, dNdX):
-        return torch.einsum("eai,eqaI->eqiI", xe, dNdX)
+        return algebra.einsum("eai,eqaI->eqiI", xe, dNdX)
 
-    # ---------------------------------------------------------------- assembly
+    def _deformation_from_displacement(self, ue, dNdX):
+        """F = I + grad(u) with the first nodal displacement removed (partition of
+        unity): no cancellation on small elements, F = I for rigid translations."""
+        return self._eye3 + self._deformation_gradient(ue - ue[:, :1, :], dNdX)
+
     def evaluate(self, u: torch.Tensor, load_factor: float = 1.0, tangent: bool = True,
                  velocity: Optional[torch.Tensor] = None,
                  velocity_scale: float = 0.0, time: float = 0.0
                  ) -> Tuple[torch.Tensor, Optional[torch.Tensor], AssemblyInfo]:
         """Assemble the residual (and tangent values) at displacement ``u``.
 
-        Returns ``(R, values, info)``; ``values`` is ``None`` when
-        ``tangent=False``, and every diagnostic in ``info`` is still a device
-        tensor -- see :class:`AssemblyInfo`.  Nothing in this method transfers
-        to the host.
-
-        ``velocity`` supplies the rate-dependent response -- Kelvin-Voigt
-        viscosity and Robin damping.  ``velocity_scale`` is ``d(velocity)/du``
-        from the time integrator, which the tangent of those terms needs.
-        Leaving both out is the quasi-static case.
+        Returns ``(R, values, info)``; ``values`` is ``None`` if ``tangent=False``
+        and ``info`` stays on device (no host transfer here).  ``velocity`` drives
+        viscosity and Robin damping; ``velocity_scale`` is ``d(velocity)/du`` from
+        the time integrator.  Omit both for the quasi-static case.
         """
         xc = self.X + u.reshape(-1, 3)
+        displacement = u.reshape(-1, 3)
         ve = None if velocity is None else velocity.reshape(-1, 3)
         R = torch.zeros(self.n_dofs, dtype=self.dtype, device=self.device)
         values = self.assembler.new_values(self.dtype) if tangent else None
@@ -480,48 +556,38 @@ class FiniteStrainProblem:
         edofs = self.assembler.element_dofs[0]
         scatter = self.assembler.scatter(0)
         nd = edofs.shape[1]
+        tangent_material = self._tangent_material() if tangent else None
+        n = self.mesh.n_cells
+        allowance = contextlib.nullcontext()
+        if self.compile:
+            import torch._dynamo as dynamo
+            if self._compiled_elements is None:
+                self._compiled_elements = torch.compile(self._element_forces, dynamic=False)
+            element_forces = self._compiled_elements
+            batches = max(1, -(-n * nd * nd // self.COMPILED_BATCH_ENTRIES))
+            size = -(-n // batches)
+            # Dynamo specialises on each batch's cell range, so each batch is its own
+            # graph: allow the default recompilations per batch, for these calls only.
+            allowance = dynamo.config.patch(
+                cache_size_limit=dynamo.config.cache_size_limit * batches)
+        else:
+            element_forces, size = self._element_forces, self.chunk_size
+        with allowance:
+            for start in range(0, n, size):
+                stop = min(start + size, n)
+                fe, Ke, J_min = element_forces(displacement, ve, start, stop, tangent,
+                                               load_factor, time, velocity_scale,
+                                               tangent_material)
+                min_J.append(J_min)
+                R.index_add_(0, edofs[start:stop].reshape(-1), fe.reshape(-1))
+                if tangent:    # widened from tangent_dtype one batch at a time
+                    values.index_add_(0, scatter[start * nd * nd: stop * nd * nd],
+                                      Ke.reshape(-1).to(values.dtype))
 
-        for start in range(0, self.mesh.n_cells, self.chunk_size):
-            stop = min(start + self.chunk_size, self.mesh.n_cells)
-            sl = slice(start, stop)
-            xe = xc[self.cells[sl]]
-
-            # ---- isochoric response, full quadrature -------------------------
-            F = self._deformation_gradient(xe, self.dNdX_full[sl])
-            E = 0.5 * (torch.einsum("eqiI,eqiJ->eqIJ", F, F) - self._eye3)
-            S, D9 = self.oriented.response(E, sl, tangent, load_factor=load_factor,
-                                           time=time)
-            if self.volumetric is None:
-                J = torch.linalg.det(F)
-            else:
-                Sv, Dv9, J = self.volumetric.response(F, sl, tangent)
-                S = S + Sv
-                D9 = D9 + Dv9 if tangent else None
-
-            rate = None
-            if ve is not None and self.viscosity:
-                Fdot = self._deformation_gradient(ve[self.cells[sl]],
-                                                  self.dNdX_full[sl])
-                S = S + self.viscosity*0.5*(
-                    torch.einsum("eqiI,eqiJ->eqIJ", Fdot, F)
-                    + torch.einsum("eqiI,eqiJ->eqIJ", F, Fdot))
-                if tangent:
-                    rate = (self._viscous_tangent, velocity_scale*F + Fdot)
-
-            fe, Ke = self._contribution(F, S, D9, self.dNdX_full[sl],
-                                        self.w_full[sl], tangent, rate)
-            min_J.append(J.amin())
-
-            R.index_add_(0, edofs[sl].reshape(-1), fe.reshape(-1))
-            if tangent:
-                if self.volumetric is not None:
-                    Ke = Ke + self.volumetric.stiffness(F, self.dNdX_full[sl], sl)
-                values.index_add_(0, scatter[start * nd * nd: stop * nd * nd],
-                                  Ke.reshape(-1))
-
-        # Elastic and viscous support: linear, so a matrix-vector product.
         if self.stiffness_support is not None:
             R += self.assembler.to_csr(self.stiffness_support) @ u
+            if self.support_rest_force is not None:
+                R -= self.support_rest_force
             if tangent:
                 values += self.stiffness_support
         if self.damping_support is not None and velocity is not None:
@@ -529,10 +595,7 @@ class FiniteStrainProblem:
             if tangent:
                 values += velocity_scale*self.damping_support
 
-        # Scale of the internal force *before* the external load is subtracted.
-        # This, not the applied load, is the natural normaliser for the residual:
-        # a bending beam develops internal stresses far larger than the surface
-        # pressure that drives it.
+        # Internal force norm before the load is subtracted: the residual's scale.
         fint_norm = torch.linalg.vector_norm(R)
 
         fext_norm = self._add_pressure(xc, R, values, load_factor, tangent, time)
@@ -543,6 +606,55 @@ class FiniteStrainProblem:
             external_norm=fext_norm,
             residual_norm=self.constraints.free_norm(R),
         )
+
+    def _tangent_material(self):
+        """The material in ``tangent_dtype``, fields current; ``None`` if it is the mesh dtype."""
+        if self.tangent_dtype is None or self.tangent_dtype == self.dtype:
+            return None
+        if self._tangent_oriented is None:
+            self._tangent_oriented = self.oriented.with_dtype(self.tangent_dtype, self.device)
+        else:
+            self._tangent_oriented.refresh_from(self.oriented)
+        return self._tangent_oriented
+
+    def _element_forces(self, displacement, ve, start: int, stop: int, tangent: bool,
+                        load_factor: float, time: float, velocity_scale: float,
+                        tangent_material):
+        """Element forces (and stiffness) of cells ``start:stop``, and their smallest J."""
+        sl = slice(start, stop)
+        F = self._deformation_from_displacement(displacement[self.cells[sl]],
+                                               self.dNdX_full[sl])
+        E = 0.5 * (algebra.einsum("eqiI,eqiJ->eqIJ", F, F) - self._eye3)
+        if tangent and tangent_material is not None:
+            # Stress from the original material; tangent wholly in tangent_dtype.
+            S, _ = self.oriented.response(E, sl, False, load_factor=load_factor, time=time)
+            _, D9 = tangent_material.response(E.to(self.tangent_dtype), sl, True,
+                                              load_factor=load_factor, time=time)
+        else:
+            S, D9 = self.oriented.response(E, sl, tangent, load_factor=load_factor,
+                                           time=time, tangent_dtype=self.tangent_dtype)
+        if self.volumetric is None:
+            J = algebra.det(F)
+        else:
+            Sv, Dv9, J = self.volumetric.response(F, sl, tangent)
+            S = S + Sv
+            D9 = D9 + Dv9 if tangent else None
+
+        rate = None
+        if ve is not None and self.viscosity:
+            Fdot = self._deformation_gradient(ve[self.cells[sl]],
+                                              self.dNdX_full[sl])
+            S = S + self.viscosity*0.5*(
+                algebra.einsum("eqiI,eqiJ->eqIJ", Fdot, F)
+                + algebra.einsum("eqiI,eqiJ->eqIJ", F, Fdot))
+            if tangent:
+                rate = (self._viscous_tangent, velocity_scale*F + Fdot)
+
+        fe, Ke = self._contribution(F, S, D9, self.dNdX_full[sl],
+                                    self.w_full[sl], tangent, rate)
+        if tangent and self.volumetric is not None:
+            Ke = Ke + self.volumetric.stiffness(F, self.dNdX_full[sl], sl)
+        return fe, Ke, J.amin()
 
     def _add_pressure(self, xc, R, values, load_factor, tangent, time=0.0) -> torch.Tensor:
         """Scatter each surface load's own contribution into the system."""
@@ -558,45 +670,75 @@ class FiniteStrainProblem:
                                   -stiffness.reshape(-1))
         return external.sqrt()
 
-    # ------------------------------------------------- incompressibility state
+    @torch.no_grad()
+    def cell_fields(self, u: torch.Tensor, load_factor: float = 1.0,
+                    time: float = 0.0) -> Dict[str, torch.Tensor]:
+        """Per-cell volume ratio, max ``|J-1|``, Green-Lagrange strain and Cauchy stress.
+
+        Strain and J are reference-volume averages, stress (with the AL
+        multiplier) a current-volume average.  Exact for affine P1 tetrahedra;
+        otherwise quadrature summaries, unsmoothed.
+        """
+        displacement = u.reshape(-1, 3)
+        names = ("jacobian", "volume_error", "green_lagrange_strain", "cauchy_stress")
+        fields = {name: [] for name in names}
+        admissible = []
+        for start in range(0, self.mesh.n_cells, self.chunk_size):
+            sl = slice(start, min(start + self.chunk_size, self.mesh.n_cells))
+            F = self._deformation_from_displacement(displacement[self.cells[sl]],
+                                                   self.dNdX_full[sl])
+            J = algebra.det(F)
+            E = 0.5 * (F.mT @ F - self._eye3)
+            S, _ = self.oriented.response(E, sl, tangent=False,
+                                          load_factor=load_factor, time=time)
+            if self.volumetric is not None:
+                S = S + self.volumetric.response(F, sl, tangent=False)[0]
+            sigma = (F @ S @ F.mT) / J[..., None, None]
+            admissible.append((torch.isfinite(J) & (J > 0)).all()
+                              & torch.isfinite(E).all() & torch.isfinite(sigma).all())
+            w = self.w_full[sl]
+            v0, v = w.sum(1), (J * w).sum(1)
+            fields["jacobian"].append(v / v0)
+            fields["volume_error"].append((J - 1).abs().amax(1))
+            fields["green_lagrange_strain"].append(
+                (E * w[..., None, None]).sum(1) / v0[:, None, None])
+            fields["cauchy_stress"].append(
+                (sigma * (J * w)[..., None, None]).sum(1) / v[:, None, None])
+        if not bool(torch.stack(admissible).all()):
+            raise ValueError("cell fields require positive, finite Jacobians "
+                             "and finite strain and stress")
+        return {name: torch.cat(values) for name, values in fields.items()}
+
     def jacobians(self, u: torch.Tensor) -> torch.Tensor:
         """J = det F at the integration points."""
         dNdX = self.dNdX_full
-        xc = self.X + u.reshape(-1, 3)
+        displacement = u.reshape(-1, 3)
         out = []
         for start in range(0, self.mesh.n_cells, self.chunk_size):
             sl = slice(start, min(start + self.chunk_size, self.mesh.n_cells))
-            F = self._deformation_gradient(xc[self.cells[sl]], dNdX[sl])
-            out.append(torch.linalg.det(F))
+            F = self._deformation_from_displacement(displacement[self.cells[sl]], dNdX[sl])
+            out.append(algebra.det(F))
         return torch.cat(out, dim=0)
 
     def sample_jacobians(self, u: torch.Tensor,
                          n_gauss: Optional[int] = None
                          ) -> Tuple[torch.Tensor, torch.Tensor]:
-        """J and physical weights at integration or independent sample points.
-
-        A denser ``n_gauss`` checks local error between assembly points.
-        """
+        """J and physical weights at the assembly points, or on an ``n_gauss`` rule."""
         if n_gauss is None:
             return self.jacobians(u), self.w_full
         elem = self.mesh.cell_element(self.mesh.order, n_gauss, self.dtype, self.device)
         dNdX, w = self._reference_geometry(elem)
-        xc = self.X + u.reshape(-1, 3)
+        displacement = u.reshape(-1, 3)
         out = []
         for start in range(0, self.mesh.n_cells, self.chunk_size):
             sl = slice(start, min(start + self.chunk_size, self.mesh.n_cells))
             out.append(torch.linalg.det(
-                self._deformation_gradient(xc[self.cells[sl]], dNdX[sl])))
+                self._deformation_from_displacement(displacement[self.cells[sl]], dNdX[sl])))
         return torch.cat(out, dim=0), w
 
     def volume_error_per_cell(self, u: torch.Tensor,
                               n_gauss: Optional[int] = None) -> torch.Tensor:
-        """Volume-weighted RMS ``|J - 1|`` in each element.
-
-        Where the error sits matters as much as its size: a maximum carried by
-        a single distorted element near a clamped face is a different finding
-        from one spread through the body.
-        """
+        """Volume-weighted RMS ``|J - 1|`` in each element."""
         J, w = self.sample_jacobians(u, n_gauss)
         return (((J - 1.0) ** 2 * w).sum(dim=1) / w.sum(dim=1)).sqrt()
 
@@ -608,13 +750,11 @@ class FiniteStrainProblem:
 
     def volume_diagnostics(self, u: torch.Tensor,
                            n_gauss: Optional[int] = None) -> Dict[str, float]:
-        """Projected constraint and independently sampled local volume errors.
+        """Projected constraint residual and sampled local volume errors.
 
-        ``constraint_error`` measures the mixed moment residual at assembly
-        points. ``max_error`` and volume-weighted ``rms_error`` measure J-1 at
-        the requested sampling rule; ``volume_change`` is total dV/V.
-        ``min_jacobian`` is the smallest sampled J. Sampling does not certify
-        positivity or bound the error everywhere inside an element.
+        ``constraint_error``: mixed moment residual at the assembly points.
+        ``max_error``, volume-weighted ``rms_error``, ``min_jacobian``: J on the
+        ``n_gauss`` rule (not a bound between samples).  ``volume_change``: dV/V.
         """
         Jr = self.jacobians(u)
         Jf, w = self.sample_jacobians(u, n_gauss)
@@ -649,6 +789,5 @@ class FiniteStrainProblem:
         if self.volumetric is not None:
             self.volumetric.reset()
 
-    # ---------------------------------------------------------------- helpers
     def deformed_points(self, u: torch.Tensor) -> torch.Tensor:
         return self.X + u.reshape(-1, 3)

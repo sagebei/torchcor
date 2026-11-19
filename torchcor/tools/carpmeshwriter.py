@@ -4,7 +4,7 @@ import os
 def elemCode(elemName : str) -> str:
     '''
     elemcode(elemName) converts the the PDEnsorflow elemName
-    into carp file name elem name.
+    into the .elem file element name.
     '''
     code_to_elem={ 'Edges': 'Cx',
                    'Trias': 'Tr',
@@ -19,8 +19,8 @@ def elemCode(elemName : str) -> str:
 
 class CarpMeshWriter:
     """ 
-    class CarpMeshWriter: utility to write a mesh file in carp format
-    It requires a mesh object as input and writes the carp files
+    class CarpMeshWriter: utility to write a mesh in .pts/.elem/.lon files
+    It requires a mesh object as input and writes the .pts/.elem/.lon files
     (.pts, .elem and .lon) as the output ( needs a prefix, with the path)
     """
     def __init__(self):
@@ -41,7 +41,7 @@ class CarpMeshWriter:
 
     def writeMesh(self,fprefix : str):
         """
-        writeMesh(fprefix): writes the mesh in Carp format, using fprefix as the prtefix.
+        writeMesh(fprefix): writes the mesh in .pts/.elem/.lon files, using fprefix as the prtefix.
         The prefix must contain the path.
         """
         try:
@@ -68,7 +68,7 @@ class CarpMeshWriter:
             raise
 
     def __write_carp_nodes(self,prefix : str):
-        ''' writes the nodes in carp format (.pts file)'''
+        ''' writes the nodes (.pts file)'''
         Pts    = self.__Mesh.Pts()        
         print('writing points',flush=True)     
         with open('{0}.pts'.format(prefix), 'w') as fp:
@@ -77,7 +77,7 @@ class CarpMeshWriter:
                 fp.write('{0} {1} {2}\n'.format(pt[0],pt[1],pt[2]) )
     
     def __write_carp_elements(self,prefix :str):
-        ''' writes the elements in carp format (.elem file)'''    
+        ''' writes the elements (.elem file)'''    
         Elems  = self.__Mesh.Elems()
         print('writing elements',flush=True)
         self.__count_mesh_elements()
@@ -92,7 +92,7 @@ class CarpMeshWriter:
                         fe.write(row)
 
     def __write_carp_fibers(self,prefix : str):
-        ''' writes the fibers in carp format (.lon file)'''    
+        ''' writes the fibers (.lon file)'''    
         Fibres = self.__Mesh.Fibres()
         if Fibres.shape[1]==3:
             fformat = 1

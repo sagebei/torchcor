@@ -1,58 +1,41 @@
-"""Mesh generation and geometry utilities for :mod:`torchcor.mechanics`.
+"""Meshes and geometry utilities for :mod:`torchcor.mechanics`.
 
-Two element families are supported, and :class:`Mesh` holds everything that
-does not depend on which one a mesh uses -- sizes, named sets, interpolation
-and point location -- so the solver never asks.
-
-:class:`HexMesh` is *tensor-product* (Lagrange) of arbitrary order ``p``, and
-is what a mesh built here uses: a tensor-product basis keeps every kernel in
-the solver a batched ``einsum`` over regular arrays, which is what a GPU wants,
-and high-order hexahedra are the standard remedy for the volumetric locking
-that plagues nearly incompressible cardiac tissue.
-
-:class:`TetMesh` is unstructured tetrahedra of order 1 or 2, which is the shape
-stored meshes come in.  :meth:`TetMesh.promote` raises a stored linear mesh to
-quadratic displacement by adding edge midpoints, leaving its geometry exactly
-where it was.
+:class:`Mesh` holds the family-independent parts (sizes, named sets,
+interpolation, point location).  :class:`HexMesh` is tensor-product Lagrange
+of order ``p``; :class:`TetMesh` is unstructured tetrahedra of order 1 or 2.
+Surfaces are registered by name with :meth:`Mesh.add_face_set` (loads) and
+:meth:`Mesh.add_node_set` (constraints).
 
 Node ordering
 -------------
-Hexahedral entities use a *lexicographic* tensor-product ordering, which makes
-the shape functions separable::
+Hexahedral entities are lexicographic::
 
     hex  local node (l, m, n)  ->  (l * (p + 1) + m) * (p + 1) + n
     quad local node (a, b)     ->  a * (p + 1) + b
 
-with reference coordinates :math:`\\xi_l = -1 + 2l/p` on :math:`[-1, 1]`.
-Tetrahedral entities are numbered vertices first, then edge midpoints in
-:attr:`LagrangeTet.EDGES` order, which is *lexicographic* in the edge's two
-vertices.  This is **not** Gmsh's tetra10 order, which runs
-``(0,1) (1,2) (0,2) (0,3) (2,3) (1,3)``: a reader of such a file must permute
-its midside nodes by ``[0, 1, 2, 3, 4, 6, 7, 5, 9, 8]``.  Importing the linear
-cells and calling :meth:`TetMesh.promote` avoids the question entirely, which
-is what the benchmarks do.  The solver relies on both conventions; see
-:mod:`torchcor.mechanics.elements`.
+with :math:`\\xi_l = -1 + 2l/p` on :math:`[-1, 1]`.  Tetrahedra list vertices,
+then edge midpoints in :attr:`LagrangeTet.EDGES` order, lexicographic in the
+edge's vertices.  Gmsh tetra10 runs ``(0,1) (1,2) (0,2) (0,3) (2,3) (1,3)``, so
+permute its nodes by ``[0, 1, 2, 3, 4, 6, 7, 5, 9, 8]`` -- or read the linear
+cells and call :meth:`TetMesh.promote`.
 
-Real meshes
------------
-Both classes take nodes and connectivity directly, so a reader for a
-stored mesh only has to produce those two arrays plus the element order.  The
-one extra thing the rest of the package needs is *named surfaces*: register
-them with :meth:`Mesh.add_face_set` (for surface loads) and
-:meth:`Mesh.add_node_set` (for constraints), the way
-:class:`StructuredBoxMesh` registers its six sides, and everything downstream
-refers to them by name without knowing where the mesh came from.
+Mesh files
+----------
+Plain text sharing one base name: ``.pts`` (points, micrometres), ``.elem``
+(``Tt a b c d tag`` per tetrahedron), ``.lon`` (a fibre, and a sheet, per
+element), ``.surf`` (triangles) and ``.dat`` (one value per element or point)::
+
+    mesh, tags, fibres, sheets = read_carp("sims_folder/myocardium")
+    owner = add_surface(mesh, "LV_endo", read_surface("sims_folder/LV_endo.surf"))
+    volume = enclosed_volume(mesh.points, mesh.face_set("LV_endo").connectivity)
+    write_carp("unloaded", mesh.points, mesh.cells, tags, fibres, sheets)
 
 Face orientation
 ----------------
 :class:`FaceSet` connectivities are ordered so that
-
-.. math::  \\partial_{\\xi_1} x \\times \\partial_{\\xi_2} x
-
-points **out of** the body.  Follower (pressure) loads rely on this, since the
-deformed area-weighted normal is exactly that cross product evaluated on the
-deformed coordinates -- no explicit deformation gradient or Nanson push-forward
-is needed.
+:math:`\\partial_{\\xi_1} x \\times \\partial_{\\xi_2} x` points **out of** the
+body; follower pressure loads use it, on deformed coordinates, as the
+area-weighted normal.
 """
 
 from __future__ import annotations
@@ -78,18 +61,23 @@ __all__ = [
     "hex_face_local_nodes",
     "tet_face_local_nodes",
     "HEX_FACE_NAMES",
+    "read_carp",
+    "write_carp",
+    "read_points",
+    "read_surface",
+    "read_element_data",
+    "add_surface",
+    "boundary_faces",
+    "enclosed_volume",
+    "is_closed_surface",
 ]
 
 
 def as_device(spec: Optional[str | torch.device] = None) -> torch.device:
     """Normalise a device specification.
 
-    The mesh is the first thing built and everything else follows it, so this is
-    where the simulation's device gets decided.  ``None`` picks CUDA when it is
-    available, honouring a preceding ``torchcor.set_device("cuda:1")`` because
-    that sets the current device.  A bare ``"cuda"`` is resolved to that current
-    index: an index-less device compares unequal to the ``cuda:0`` a tensor
-    actually reports, which would silently defeat same-device checks.
+    ``None`` picks the current CUDA device if available, else CPU.  A bare
+    ``"cuda"`` gets the current index, so it compares equal to tensor devices.
     """
     if spec is None:
         spec = "cuda" if torch.cuda.is_available() else "cpu"
@@ -102,10 +90,8 @@ def as_device(spec: Optional[str | torch.device] = None) -> torch.device:
     return device
 
 
-# The six faces of the reference hexahedron.  ``axis`` is the local index
-# (l, m, n) that is held fixed, ``side`` is the value it is held at (0 or p) and
-# ``param`` names the two free local indices in the order (xi_1, xi_2) that makes
-# d_xi1 x d_xi2 point outwards.
+# Reference hex faces: ``axis`` of (l, m, n) is held at ``side`` (0 or p);
+# ``param`` gives the free indices as (xi_1, xi_2) with d_xi1 x d_xi2 outward.
 _HEX_FACES = {
     "x-": dict(axis=0, side="lo", param=(2, 1)),  # (zeta, eta) : e3 x e2 = -e1
     "x+": dict(axis=0, side="hi", param=(1, 2)),  # (eta, zeta) : e2 x e3 = +e1
@@ -121,9 +107,7 @@ HEX_FACE_NAMES: Tuple[str, ...] = tuple(_HEX_FACES)
 def hex_face_local_nodes(order: int, face: str) -> np.ndarray:
     """Local node indices of one face of a reference hexahedron of order ``p``.
 
-    Returns a flat array of ``(p + 1) ** 2`` indices into the element node list,
-    laid out lexicographically in the face parametrisation ``(xi_1, xi_2)`` that
-    yields an outward normal.
+    ``(p + 1) ** 2`` indices, lexicographic in the outward ``(xi_1, xi_2)``.
     """
     if face not in _HEX_FACES:
         raise KeyError(f"unknown hex face {face!r}; expected one of {HEX_FACE_NAMES}")
@@ -146,16 +130,9 @@ def hex_face_local_nodes(order: int, face: str) -> np.ndarray:
 class FaceSet:
     """A named set of element faces, used to carry surface boundary conditions.
 
-    Attributes
-    ----------
-    name:
-        Identifier, e.g. ``"z-"``.
-    connectivity:
-        ``(n_faces, (p + 1) ** 2)`` node indices, lexicographic in the face
-        parametrisation, oriented so the outward normal is
-        ``d_xi1 x d_xi2``.
-    order:
-        Polynomial order of the surface element.
+    ``connectivity`` is ``(n_faces, nodes_per_face)`` in the face element's
+    node order, with outward normal ``d_xi1 x d_xi2``; ``order`` is the
+    surface element's polynomial order.
     """
 
     name: str
@@ -181,19 +158,9 @@ class FaceSet:
 class Mesh:
     """Nodes, cells and named sets, on a torch device.
 
-    A subclass picks the element family by setting :attr:`cell_element` and
-    :attr:`face_element`; everything here -- sizes, sets, selectors,
-    interpolation and Newton point refinement -- is written against that pair
-    and so is shared by every family.
-
-    Parameters
-    ----------
-    points:
-        ``(n_points, 3)`` nodal coordinates.
-    cells:
-        ``(n_cells, n_en)`` connectivity, in the family's node order.
-    order:
-        Polynomial order ``p`` of the element.
+    Subclasses pick the element family via :attr:`cell_element` and
+    :attr:`face_element`.  ``points`` is ``(n_points, 3)``, ``cells``
+    ``(n_cells, n_en)`` in the family's node order, ``order`` the degree ``p``.
     """
 
     cell_element: type                  # reference element of a cell
@@ -208,8 +175,7 @@ class Mesh:
         device: Optional[torch.device] = None,
         dtype: torch.dtype = torch.float64,
     ) -> None:
-        # Follow the coordinates when no device is asked for, so a mesh built
-        # from CUDA tensors does not silently land on the host.
+        # Default to the device of the coordinates.
         if device is None and isinstance(points, torch.Tensor):
             device = points.device
         device = as_device(device)
@@ -231,7 +197,6 @@ class Mesh:
         self.node_sets: Dict[str, torch.Tensor] = {}
         self.face_sets: Dict[str, FaceSet] = {}
 
-    # ------------------------------------------------------------------ sizes
     @property
     def n_points(self) -> int:
         return int(self.points.shape[0])
@@ -255,7 +220,6 @@ class Mesh:
             f"n_cells={self.n_cells}, device={self.device})"
         )
 
-    # ----------------------------------------------------------------- device
     def to(self, device: torch.device) -> "Mesh":
         """Move the mesh (and all its sets) to ``device``, in place."""
         device = torch.device(device)
@@ -266,7 +230,6 @@ class Mesh:
         self.face_sets = {k: v.to(device) for k, v in self.face_sets.items()}
         return self
 
-    # ------------------------------------------------------------------- sets
     def add_node_set(self, name: str, nodes: torch.Tensor) -> torch.Tensor:
         nodes = torch.as_tensor(nodes, dtype=torch.long, device=self.device)
         self.node_sets[name] = nodes
@@ -282,7 +245,6 @@ class Mesh:
     def face_set(self, name: str) -> FaceSet:
         return self.face_sets[name]
 
-    # -------------------------------------------------------------- selectors
     def nodes_where(self, predicate: Callable[[torch.Tensor], torch.Tensor]) -> torch.Tensor:
         """Node indices whose coordinates satisfy ``predicate(points) -> bool mask``."""
         return torch.nonzero(predicate(self.points), as_tuple=False).reshape(-1)
@@ -294,15 +256,9 @@ class Mesh:
     def bounding_box(self) -> Tuple[torch.Tensor, torch.Tensor]:
         return self.points.amin(dim=0), self.points.amax(dim=0)
 
-    # ------------------------------------------------------------ interpolate
     def interpolate_local(self, nodal_field: torch.Tensor, cells: torch.Tensor,
                           xi: torch.Tensor) -> torch.Tensor:
-        """Evaluate a nodal field at reference coordinates inside given cells.
-
-        ``cells`` is ``(n,)`` cell indices and ``xi`` ``(n, 3)`` coordinates in
-        the reference cell.  Locating the points is the caller's job; this is
-        the part that does not depend on how the mesh was built.
-        """
+        """Evaluate a nodal field at reference ``xi`` ``(n, 3)`` in ``cells`` ``(n,)``."""
         field = torch.as_tensor(nodal_field, dtype=self.dtype, device=self.device)
         if xi.shape[0] == 0:
             return field.new_empty((0,) + field.shape[1:])
@@ -316,11 +272,10 @@ class Mesh:
                outside: str = "raise") -> Tuple[torch.Tensor, torch.Tensor]:
         """Find the cell and reference coordinates of physical ``points``.
 
-        This is the one thing a mesh must implement to support Cartesian
-        probing; :meth:`interpolate` and hence ``Mechanics.probe`` are built on
-        it.  Returns ``(cell_ids, xi)`` with ``xi`` in ``[-1, 1]^3``.
-        ``tolerance`` is a distance in mesh units.  ``outside='raise'`` rejects
-        points that cannot be located; ``'clamp'`` permits a local projection.
+        Needed for :meth:`interpolate` and ``Mechanics.probe``.  Returns
+        ``(cell_ids, xi)``.  ``tolerance`` is a distance in mesh units;
+        ``outside='raise'`` rejects unlocated points, ``'clamp'`` permits a
+        local projection.
         """
         raise NotImplementedError(
             f"{type(self).__name__} does not implement locate(), so it cannot be "
@@ -354,19 +309,10 @@ class Mesh:
     def refine_local(self, points: torch.Tensor, cells: torch.Tensor,
                      xi: torch.Tensor, tolerance: float = 1e-10,
                      iterations: int = 20) -> Tuple[torch.Tensor, torch.Tensor]:
-        """Newton-correct reference coordinates against the actual FE geometry.
+        """Newton-solve ``x(xi) = points`` on the isoparametric map, from ``xi``.
 
-        An analytic inverse of the ideal shape only locates a point on the
-        *ideal* surface; the mesh interpolates that surface, so the two differ
-        by the geometry error of the element.  This solves
-        ``x(xi) = point`` on the real isoparametric map, starting from ``xi``.
-
-        A small, Jacobian-scaled regularisation makes the local least-squares
-        step defined even on collapsed edges.  Where several reference
-        coordinates map to the same physical point, any of them is valid.
-
-        Returns the corrected coordinates and the remaining residual distance.
-        A nonzero residual may require another cell or an outside-point policy.
+        A small Jacobian-scaled regularisation keeps the step defined on
+        collapsed edges.  Returns the corrected ``xi`` and residual distance.
         """
         if not isinstance(iterations, int) or iterations < 1:
             raise ValueError("iterations must be a positive integer")
@@ -401,11 +347,7 @@ class Mesh:
 
     def interpolate(self, nodal_field: torch.Tensor, points: torch.Tensor,
                     **locate) -> torch.Tensor:
-        """Evaluate a nodal field at arbitrary physical ``points``.
-
-        Keyword arguments are passed to :meth:`locate`, so a caller can widen
-        the residual tolerance or choose what happens outside the mesh.
-        """
+        """Evaluate a nodal field at physical ``points``; keywords go to :meth:`locate`."""
         return self.interpolate_local(nodal_field, *self.locate(points, **locate))
 
     def write_vtu(
@@ -414,12 +356,7 @@ class Mesh:
         point_data: Optional[Dict[str, torch.Tensor]] = None,
         displacement: Optional[torch.Tensor] = None,
     ) -> Path:
-        """Write this mesh to a ``.vtu`` file, subdividing high-order cells.
-
-        With ``displacement`` the mesh is written in its deformed configuration.
-        Thin wrapper over :mod:`torchcor.mechanics.visualisation`, which holds
-        all VTK output for the mechanics module.
-        """
+        """Write a ``.vtu`` file, subdividing high-order cells; deformed by ``displacement``."""
         from torchcor.mechanics import visualisation  # local: avoid cycle
 
         if displacement is None:
@@ -429,11 +366,7 @@ class Mesh:
 
 
 class HexMesh(Mesh):
-    """A tensor-product hexahedral mesh.
-
-    ``cells`` is ``(n_cells, (p + 1) ** 3)``, lexicographic; see the module
-    docstring for the node ordering and face orientation conventions.
-    """
+    """A tensor-product hexahedral mesh; ``cells`` is ``(n_cells, (p + 1) ** 3)``."""
 
     cell_element = LagrangeHex
     face_element = LagrangeQuad
@@ -447,13 +380,8 @@ class HexMesh(Mesh):
         cell_ids = torch.as_tensor(cell_ids, dtype=torch.long, device=self.device)
         return FaceSet(name, self.cells[cell_ids][:, local].contiguous(), self.order)
 
-    # ------------------------------------------------------------------- i/o
     def linear_cells(self) -> np.ndarray:
-        """Split every order-``p`` hex into ``p ** 3`` 8-node hexes.
-
-        Used for VTK output: linear sub-cells render in every ParaView version
-        and resolve the curved high-order solution instead of flattening it.
-        """
+        """Split every order-``p`` hex into ``p ** 3`` 8-node hexes, for VTK output."""
         p = self.order
 
         def lid(l, m, n):
@@ -480,14 +408,9 @@ class HexMesh(Mesh):
         return xi.clamp(-1.0, 1.0)
 
     def _locate_neighbors(self, points, cells, xi, distance, tolerance):
-        """Retry only unresolved points in batched adjacent-cell candidates.
+        """Retry unresolved points in the 27 neighbouring cells, batched.
 
-        An analytic inverse names one cell, and on a faceted mesh that cell can
-        be the wrong one -- the point then sits just outside it and no amount of
-        Newton correction reaches it.  The remedy is to look at the neighbours,
-        not to widen the tolerance until the miss is hidden.  Needs the
-        structured ``divisions`` and their ``(i*nu + j)*nv + k`` numbering, with
-        the last axis periodic.
+        Needs ``divisions`` numbered ``(i*nu + j)*nv + k``, last axis periodic.
         """
         nt, nu, nv = self.divisions
         offsets = torch.cartesian_prod(*[
@@ -527,11 +450,10 @@ class HexMesh(Mesh):
 
 
 def tet_face_local_nodes(order: int, face: int) -> np.ndarray:
-    """Local nodes of tetrahedron face ``face``, the one opposite vertex ``face``.
+    """Local nodes of the tetrahedron face opposite vertex ``face``.
 
-    Ordered so that ``(b - a) x (c - a)`` points out of a positively oriented
-    cell, which is what :class:`FaceSet` promises, and continuing with the
-    midside nodes in :attr:`LagrangeTri.EDGES` order for ``order == 2``.
+    ``(b - a) x (c - a)`` points out of a positively oriented cell; for
+    ``order == 2`` the midside nodes follow in :attr:`LagrangeTri.EDGES` order.
     """
     vertices = ((1, 2, 3), (0, 3, 2), (0, 1, 3), (0, 2, 1))[int(face)]
     if int(order) == 1:
@@ -544,13 +466,8 @@ def tet_face_local_nodes(order: int, face: int) -> np.ndarray:
 class TetMesh(Mesh):
     """An unstructured tetrahedral mesh, order 1 or 2.
 
-    This is the shape stored meshes come in.  ``cells`` is
-    ``(n_cells, 4)`` or ``(n_cells, 10)``: the four vertices, then the midside
-    nodes in :attr:`LagrangeTet.EDGES` order, so a reader only has to hand over
-    points, cells and its boundary triangles.  That order is lexicographic in
-    each edge's vertices and differs from Gmsh's tetra10 -- see the module
-    docstring for the permutation, or import the linear cells and call
-    :meth:`promote`.
+    ``cells`` is ``(n_cells, 4)`` or ``(n_cells, 10)``: vertices, then midside
+    nodes in :attr:`LagrangeTet.EDGES` order (not Gmsh's; see the module).
     """
 
     cell_element = LagrangeTet
@@ -567,25 +484,18 @@ class TetMesh(Mesh):
         return FaceSet(name, self.cells[cell_ids][:, local].contiguous(), self.order)
 
     def promote(self) -> "TetMesh":
-        """Return the order-2 mesh obtained by adding a node on every edge.
+        """Return the order-2 mesh with a node at every edge midpoint.
 
-        Stored meshes are linear, while the quadratic *displacement* the
-        reference implementations use needs midside nodes.  Placing them at the
-        edge midpoints leaves the geometry exactly as it was -- the isoparametric
-        map of such a cell is still affine -- so this raises the interpolation
-        order without moving the boundary.  Node sets carry over unchanged and
-        face sets gain their own midside nodes -- and so does any node set
-        that names a surface, since a set used to constrain a surface must
-        cover it.  A node set with no matching face set is a list of
-        individually chosen vertices and is carried over as it is.
+        The geometry is unchanged (cells stay affine).  Face sets gain their
+        midside nodes, as does a node set named like a face set; other node
+        sets are copied as they are.
         """
         if self.order != 1:
             raise ValueError("only a linear tetrahedral mesh can be promoted")
         n = self.n_points
         edges = torch.as_tensor(LagrangeTet.EDGES, dtype=torch.long, device=self.device)
         pairs = self.cells[:, edges]                              # (nc, 6, 2)
-        # One integer per edge, so the unique edges come back sorted and an
-        # arbitrary edge can be looked up later with a binary search.
+        # One integer per edge: sorted unique edges, searchable later.
         code, inverse = torch.unique(
             self._edge_code(pairs[..., 0], pairs[..., 1], n).reshape(-1),
             return_inverse=True)
@@ -623,23 +533,16 @@ class TetMesh(Mesh):
                outside: str = "raise") -> Tuple[torch.Tensor, torch.Tensor]:
         """Find the cell and reference coordinates of physical ``points``.
 
-        The four vertices of a cell define an affine map, so its barycentric
-        coordinates come from one 3x3 solve; the cell whose smallest coordinate
-        is largest is the one containing the point, or the nearest one if it
-        lies outside.  :meth:`refine_local` then corrects for curvature, which
-        costs one iteration when the cell really is affine.
+        Picks the cell whose smallest barycentric coordinate is largest
+        (containing or nearest), then :meth:`refine_local` corrects for curvature.
         """
         pts = self._probe_points(points, tolerance, outside)
         corner = self.points[self.cells[:, :4]]                   # (nc, 4, 3)
-        # One affine map per cell, inverted once, so testing a point against
-        # every cell is a single matrix product per block.
         inverse = torch.linalg.inv((corner[:, 1:] - corner[:, :1]).mT)
 
         cells = pts.new_empty(pts.shape[0], dtype=torch.long)
         xi = pts.new_empty((pts.shape[0], 3))
-        # Every cell is tested against every point, so the points are blocked
-        # to bound that intermediate -- by its size, not by a point count, so
-        # a large mesh gets a smaller block instead of a slower loop.
+        # Block the points so the cells x points array stays <= BLOCK_ELEMENTS.
         block = max(1, self.BLOCK_ELEMENTS // max(1, 3*self.n_cells))
         index = torch.arange(min(block, pts.shape[0]), device=self.device)
         for lo in range(0, pts.shape[0], block):
@@ -653,23 +556,18 @@ class TetMesh(Mesh):
         self._check_location(distance, tolerance, outside)
         return cells, xi
 
-    #: The eight cells a quadratic tetrahedron splits into: one at each
-    #: corner, then the remaining octahedron cut along the diagonal joining
-    #: the midpoints of the opposite edges (0,1) and (2,3).
+    #: Split of a quadratic tetrahedron into eight: one per corner, then the
+    #: octahedron cut along the diagonal between midpoints of (0,1) and (2,3).
     SUBDIVISION = ((0, 4, 5, 6), (4, 1, 7, 8), (5, 7, 2, 9), (6, 8, 9, 3),
                    (4, 5, 6, 9), (4, 5, 9, 7), (4, 9, 6, 8), (4, 7, 9, 8))
     #: ... and the four a quadratic triangle splits into.
     FACE_SUBDIVISION = ((0, 3, 4), (3, 1, 5), (4, 5, 2), (3, 5, 4))
 
     def refine(self) -> "TetMesh":
-        """Split every cell into eight, leaving the boundary where it is.
+        """Split every cell into eight (red refinement), leaving the boundary exact.
 
-        Red refinement: every edge gains a midpoint, every cell becomes eight
-        and every boundary facet becomes four *coplanar* facets.  The surface,
-        its area and its normal field are therefore pointwise unchanged, which
-        is what makes this the refinement to use when the boundary geometry is
-        itself part of the problem -- remeshing at a smaller element size moves
-        the boundary and so changes the problem being solved.
+        Each boundary facet becomes four coplanar facets, so unlike remeshing
+        the surface and its normals are unchanged.
         """
         quadratic = self.promote()
         pick = lambda table: torch.as_tensor(table, dtype=torch.long,
@@ -685,10 +583,7 @@ class TetMesh(Mesh):
         return mesh
 
     def linear_cells(self) -> np.ndarray:
-        """Split every order-``p`` tetrahedron into ``p ** 3`` 4-node cells.
-
-        Used for VTK output; :attr:`SUBDIVISION` is the same split.
-        """
+        """Split every order-``p`` tetrahedron into ``p ** 3`` 4-node cells, for VTK."""
         cells = self.cells.detach().cpu().numpy()
         if self.order == 1:
             return cells
@@ -698,13 +593,8 @@ class TetMesh(Mesh):
 class StructuredBoxMesh(HexMesh):
     """A structured order-``p`` hexahedral mesh of an axis-aligned box.
 
-    The regular grid gives exact, closed-form point location, so nodal fields can
-    be probed at arbitrary physical points (needed to report benchmark
-    quantities at prescribed coordinates).
-
-    The six boundary sides are registered automatically as face sets *and* node
-    sets under the names ``"x-"``, ``"x+"``, ``"y-"``, ``"y+"``, ``"z-"``,
-    ``"z+"``.
+    Point location is closed-form.  The six sides are registered as face and
+    node sets ``"x-"``, ``"x+"``, ``"y-"``, ``"y+"``, ``"z-"``, ``"z+"``.
     """
 
     def __init__(
@@ -732,7 +622,7 @@ class StructuredBoxMesh(HexMesh):
 
         device = as_device(device)
 
-        # ---- nodes: lexicographic (i, j, k) with k fastest -------------------
+        # Nodes lexicographic in (i, j, k), k fastest.
         axes = [
             torch.linspace(origin[d], origin[d] + lengths[d], shape[d],
                            dtype=dtype, device=device)
@@ -741,7 +631,6 @@ class StructuredBoxMesh(HexMesh):
         grid = torch.meshgrid(*axes, indexing="ij")
         points = torch.stack([g.reshape(-1) for g in grid], dim=1)
 
-        # ---- cells -----------------------------------------------------------
         node_id = torch.arange(points.shape[0], device=device).reshape(shape)
         ex = torch.arange(nx, device=device)
         ey = torch.arange(ny, device=device)
@@ -762,7 +651,6 @@ class StructuredBoxMesh(HexMesh):
 
         self._register_sides()
 
-    # ------------------------------------------------------------------ sides
     def _register_sides(self) -> None:
         nx, ny, nz = self.divisions
         ex, ey, ez = torch.meshgrid(
@@ -783,21 +671,18 @@ class StructuredBoxMesh(HexMesh):
             self.add_face_set(fs)
             self.add_node_set(name, fs.nodes())
 
-    # ------------------------------------------------------------ point probe
     def locate(self, points: torch.Tensor, tolerance: float = 1e-8,
                outside: str = "raise") -> Tuple[torch.Tensor, torch.Tensor]:
-        """Locate physical ``points`` in the grid.
+        """Locate physical ``points``; returns ``(cell_ids, xi)``, ``xi`` in ``[-1, 1]^3``.
 
-        Returns ``(cell_ids, xi)`` with ``xi`` the reference coordinates in
-        ``[-1, 1]^3``.  Points outside the box by more than ``tolerance`` are
-        rejected unless ``outside='clamp'`` requests their nearest box point.
+        Points beyond ``tolerance`` outside the box raise unless ``outside='clamp'``.
         """
         pts = self._probe_points(points, tolerance, outside)
         div = torch.tensor(self.divisions, dtype=self.dtype, device=self.device)
         org = torch.tensor(self.origin, dtype=self.dtype, device=self.device)
         lng = torch.tensor(self.lengths, dtype=self.dtype, device=self.device)
 
-        # Position in "element units": t in [0, n_elem] per direction.
+        # Position in element units, t in [0, n_elem] per direction.
         t = (pts - org) / lng * div
         t = t.clamp(torch.zeros_like(div), div)
         distance = (org + t/div*lng - pts).norm(dim=-1)
@@ -815,35 +700,18 @@ class StructuredBoxMesh(HexMesh):
 class TruncatedEllipsoidMesh(HexMesh):
     r"""A truncated-ellipsoid ventricle, as used by benchmark problems 2 and 3.
 
-    The wall is parametrised by ``(t, s, v)``:
-
-    ==========  ==============================================================
-    ``t``       transmural, 0 on the endocardium and 1 on the epicardium
-    ``s``       0 at the apex, 1 on the base plane
-    ``v``       around the long axis, periodic
-    ==========  ==============================================================
-
-    with radii interpolated linearly through the wall and the surface point
+    Parametrised by ``(t, s, v)``: ``t`` transmural (0 endo, 1 epi), ``s`` from
+    apex (0) to base (1), ``v`` periodic about the long axis.  With radii linear
+    through the wall,
 
     .. math::
 
         x = r_s \sin u \cos v, \quad y = r_s \sin u \sin v, \quad z = r_l \cos u
 
     where ``u = -pi + s (u_base(t) + pi)`` and
-    ``u_base(t) = -arccos(z_base / r_l(t))``.  Because ``u_base`` is taken per
-    ``t``, ``z = z_base`` exactly on the whole ``s = 1`` face, so the base is
-    planar by construction rather than by approximation.
-
-    Two topological joins are made, and both matter physically:
-
-    * the seam at ``v = +-pi`` shares nodes, so the wall is a closed ring and
-      not a slit that can open;
-    * every node at the apex ``s = 0`` is *one* node per ``t``, so the apex
-      cannot tear apart.  The elements touching it are hexahedra with one edge
-      collapsed; their Jacobian stays positive at the quadrature points, which
-      the assembler verifies.
-
-    Registers the surfaces ``"endo"``, ``"epi"`` and ``"base"``.
+    ``u_base(t) = -arccos(z_base / r_l(t))``, so the base is exactly planar.
+    The seam at ``v = +-pi`` shares nodes and the apex is one node per ``t``
+    (hexahedra with a collapsed edge).  Registers ``"endo"``, ``"epi"``, ``"base"``.
     """
 
     def __init__(
@@ -868,8 +736,7 @@ class TruncatedEllipsoidMesh(HexMesh):
                              f"endo={tuple(endo)}, epi={tuple(epi)}")
         if not np.isfinite(base_z):
             raise ValueError(f"base_z must be finite, got {base_z}")
-        # The base plane has to cut both ellipsoids, otherwise arccos is undefined
-        # and the mesh silently fills with NaN.
+        # arccos needs the base plane to cut both ellipsoids.
         if not (-endo[1] < base_z < endo[1] and -epi[1] < base_z < epi[1]):
             raise ValueError(f"the base plane z={base_z} must lie strictly inside "
                              f"both ellipsoids (|z| < {min(endo[1], epi[1])})")
@@ -879,8 +746,7 @@ class TruncatedEllipsoidMesh(HexMesh):
         n1, n2, n3 = p*nt + 1, p*nu + 1, p*nv + 1
         t = torch.linspace(0., 1., n1, dtype=dtype, device=device)
         s_ = torch.linspace(0., 1., n2, dtype=dtype, device=device)
-        # v runs +pi -> -pi so that (t, s, v) is right-handed and elements are
-        # not inverted; the assembler rejects the other orientation outright.
+        # v runs +pi -> -pi so (t, s, v) is right-handed and cells not inverted.
         v = torch.linspace(torch.pi, -torch.pi, n3, dtype=dtype, device=device)
 
         rs = endo[0] + t*(epi[0] - endo[0])
@@ -920,7 +786,6 @@ class TruncatedEllipsoidMesh(HexMesh):
             self.add_face_set(fs)
             self.add_node_set(name, fs.nodes())
 
-    # ---------------------------------------------------------------- probing
     def radii(self, t) -> Tuple[torch.Tensor, torch.Tensor]:
         """``(rs, rl)`` at transmural position ``t``."""
         t = torch.as_tensor(t, dtype=self.dtype, device=self.device)
@@ -940,11 +805,7 @@ class TruncatedEllipsoidMesh(HexMesh):
                             rl*torch.cos(u)], dim=-1)
 
     def locate_parametric(self, t, s, v) -> Tuple[torch.Tensor, torch.Tensor]:
-        """Cell indices and reference coordinates for parametric ``(t, s, v)``.
-
-        The mesh is a structured grid in these coordinates, so this is exact
-        rather than an iterative point search.
-        """
+        """Cell indices and reference coordinates for parametric ``(t, s, v)``, exactly."""
         t, s, v = torch.broadcast_tensors(
             *[torch.as_tensor(a, dtype=self.dtype, device=self.device)
               for a in (t, s, v)])
@@ -956,8 +817,7 @@ class TruncatedEllipsoidMesh(HexMesh):
             if bool(((a < -1e-12) | (a > 1 + 1e-12)).any()):
                 raise ValueError(f"{name} must lie in [0, 1]; got "
                                  f"[{float(a.min())}, {float(a.max())}]")
-        # v is periodic, so wrap it rather than clamping: clamping would map
-        # v + 2*pi to the seam and silently return a different location.
+        # v is periodic: wrap, do not clamp.
         angle = torch.remainder((torch.pi - v.reshape(-1))/(2*torch.pi)*nv, nv)
         fracs = torch.stack([t.clamp(0., 1.)*nt, s.clamp(0., 1.)*nu, angle], dim=1)
         counts = torch.tensor([nt, nu, nv], dtype=self.dtype, device=self.device)
@@ -972,16 +832,12 @@ class TruncatedEllipsoidMesh(HexMesh):
     def to_parametric(self, points: torch.Tensor, iterations: int = 60):
         """Convert Cartesian points to ``(t, s, v)``.
 
-        The azimuth follows directly from ``atan2``.  The transmural coordinate
-        is the root of ``(r/rs(t))^2 + (z/rl(t))^2 = 1``, which is monotone in
-        ``t``, so a fixed number of bisections finds it to machine precision
-        without an iteration-count guess.  ``u`` and then ``s`` follow in closed
-        form.
+        ``t`` solves the monotone ``(r/rs(t))^2 + (z/rl(t))^2 = 1`` by bisection;
+        ``v`` and ``s`` are closed form.
         """
         q = torch.as_tensor(points, dtype=self.dtype, device=self.device).reshape(-1, 3)
         r = q[:, :2].norm(dim=1)
-        # The mesh lays out x = rs sin(u) cos(v) with sin(u) <= 0, so the
-        # geometric azimuth is v + pi.
+        # x = rs sin(u) cos(v) with sin(u) <= 0: the geometric azimuth is v + pi.
         v = torch.atan2(q[:, 1], q[:, 0]) - torch.pi
 
         lo = torch.zeros_like(r)
@@ -1003,16 +859,10 @@ class TruncatedEllipsoidMesh(HexMesh):
                outside: str = "raise"):
         """Cell and reference coordinates of Cartesian ``points``.
 
-        The analytic inversion of the ideal ellipsoid is only a starting guess;
-        it is then Newton-corrected against the real element geometry, so the
-        returned coordinates reproduce the requested point to ``tolerance``.
-        Failed guesses try adjacent cells, moving through the grid while the
-        physical residual improves.
-
-        ``outside`` decides what happens to points the mesh does not contain:
-        ``"raise"`` reports unresolved points.  ``"clamp"`` accepts the best
-        local projection found in the searched cells; this is not guaranteed
-        to be the globally nearest boundary point.
+        The analytic inverse of the ideal ellipsoid is Newton-corrected on the
+        element geometry, trying neighbouring cells where it misses.
+        ``outside='clamp'`` accepts the best local projection found, not
+        necessarily the nearest boundary point.
         """
         points = self._probe_points(points, tolerance, outside)
         cells, xi = self.locate_parametric(*self.to_parametric(points))
@@ -1022,6 +872,182 @@ class TruncatedEllipsoidMesh(HexMesh):
                 points, cells, xi, distance, tolerance)
         self._check_location(distance, tolerance, outside)
         return cells, xi
+
+
+#: Local vertices of the face opposite each tetrahedron vertex (unoriented).
+_TET_FACES = ((1, 2, 3), (0, 2, 3), (0, 1, 3), (0, 1, 2))
+
+
+def read_carp(base, scale=1e-3, device=None, dtype=torch.float64):
+    """``(mesh, tags, fibres, sheets)`` of the .pts/.elem/.lon mesh ``base``.
+
+    ``base`` has no extension.  Points are multiplied by ``scale`` (micrometres
+    to millimetres by default) and tetrahedra made positively oriented.
+    ``tags`` are per-tetrahedron region tags; ``fibres``/``sheets`` are
+    per-element directions, None if absent.
+    """
+    device = as_device(device)
+    points = torch.as_tensor(_table(f"{base}.pts") * scale, dtype=dtype, device=device)
+    elements = _frame(f"{base}.elem", columns=range(6))
+    if not (elements[0] == "Tt").all():
+        raise ValueError(f"{base}.elem: only tetrahedra ('Tt') are supported")
+    cells = torch.as_tensor(elements[[1, 2, 3, 4]].to_numpy(), device=device)
+    tags = torch.as_tensor(elements[5].to_numpy(), device=device)
+    inverted = torch.linalg.det(points[cells[:, 1:]] - points[cells[:, :1]]) < 0
+    cells[inverted] = cells[inverted][:, [0, 2, 1, 3]]
+    mesh = TetMesh(points, cells, 1, device, dtype)
+
+    fibres = sheets = None
+    if Path(f"{base}.lon").exists():
+        directions = torch.as_tensor(_table(f"{base}.lon"), dtype=dtype, device=device)
+        fibres = directions[:, :3].contiguous()
+        if directions.shape[1] == 6:
+            sheets = directions[:, 3:].contiguous()
+    return mesh, tags, fibres, sheets
+
+
+def write_carp(base, points, cells, tags=None, fibres=None, sheets=None, scale=1e-3):
+    """Write ``base.pts``, ``base.elem`` and, given fibres, ``base.lon``; returns ``base``.
+
+    Inverse of :func:`read_carp`: points are divided by ``scale``; ``tags`` default to 0.
+    """
+    points, cells = _numpy(points) / scale, _numpy(cells)
+    tags = np.zeros(len(cells), dtype=np.int64) if tags is None else _numpy(tags)
+    if sheets is not None and fibres is None:
+        raise ValueError("sheets need fibres")
+    directions = [_numpy(d) for d in (fibres, sheets) if d is not None]
+    if any(len(values) != len(cells) for values in (tags, *directions)):
+        raise ValueError("tags, fibres and sheets need one row per element")
+
+    import pandas as pd
+    _write(f"{base}.pts", len(points), pd.DataFrame(points))
+    elements = pd.DataFrame(cells)
+    elements.insert(0, "type", "Tt")
+    elements["tag"] = tags
+    _write(f"{base}.elem", len(cells), elements)
+    if directions:
+        _write(f"{base}.lon", len(directions), pd.DataFrame(np.hstack(directions)))
+    return Path(base)
+
+
+def read_points(path, scale=1e-3, device=None, dtype=torch.float64):
+    """``(n_points, 3)`` coordinates of a ``.pts`` file, times ``scale``."""
+    return torch.as_tensor(_table(path) * scale, dtype=dtype, device=as_device(device))
+
+
+def read_surface(path, device=None):
+    """``(n_triangles, 3)`` vertex indices of a ``.surf`` file."""
+    return torch.as_tensor(_table(path, columns=(1, 2, 3)), device=as_device(device))
+
+
+def read_element_data(path, device=None, dtype=torch.float64):
+    """One value per line of a ``.dat`` data file, e.g. a per-element scale."""
+    values = _table(path, skip=0)
+    values = values[:, 0] if values.shape[1] == 1 else values
+    return torch.as_tensor(values, dtype=dtype, device=as_device(device))
+
+
+def add_surface(mesh, name, triangles):
+    """Register ``triangles`` as face set ``name``, facing out of the tissue.
+
+    Each triangle must be a tetrahedron face (on an endocardium it then faces
+    into the cavity).  Returns the owning tetrahedron of each triangle.
+    """
+    cells = mesh.cells
+    triangles = torch.as_tensor(triangles, dtype=torch.long, device=cells.device)
+    faces = _face_key(mesh, _tet_faces(cells)).reshape(-1)
+    order = faces.argsort()
+    wanted = _face_key(mesh, triangles)
+    position = torch.searchsorted(faces[order], wanted).clamp(max=len(order) - 1)
+    face = order[position]
+    if not bool((faces[face] == wanted).all()):
+        raise ValueError(f"{name}: a triangle is not a face of the mesh")
+    owner = face // 4
+    triangles = _facing_out(mesh.points, triangles, cells.reshape(-1)[face])
+    mesh.add_face_set(FaceSet(name, triangles, 1))
+    return owner
+
+
+def boundary_faces(mesh):
+    """``(n_faces, 3)`` outer surface of ``mesh``: faces of one tetrahedron only, facing out."""
+    cells = mesh.cells
+    faces = _tet_faces(cells).reshape(-1, 3)
+    _, inverse, counts = torch.unique(_face_key(mesh, faces), return_inverse=True,
+                                      return_counts=True)
+    once = counts[inverse] == 1
+    return _facing_out(mesh.points, faces[once], cells.reshape(-1)[once])
+
+
+def is_closed_surface(triangles):
+    """Whether a triangle surface is closed and consistently oriented.
+
+    Every directed edge must be matched by its reverse equally often; this
+    admits a surface touching itself along an edge, but not holes or flips.
+    """
+    edges = triangles[:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2)
+    forward, forward_uses = torch.unique(edges, dim=0, return_counts=True)
+    backward, backward_uses = torch.unique(edges.flip(1), dim=0, return_counts=True)
+    return bool(torch.equal(forward, backward) and torch.equal(forward_uses, backward_uses))
+
+
+def enclosed_volume(points, triangles, *, check_closed=True):
+    """Volume ``|sum a . (b x c)| / 6`` inside a closed, oriented triangle surface.
+
+    Raises unless :func:`is_closed_surface`, a check ``check_closed=False`` skips.
+    """
+    if check_closed and not is_closed_surface(triangles):
+        raise ValueError("the surface is not closed and consistently oriented")
+    a, b, c = (points[triangles[:, i]] for i in range(3))
+    return abs(float((a * torch.linalg.cross(b, c)).sum())) / 6.0
+
+
+def _tet_faces(cells):
+    """``(n_cells, 4, 3)``: face ``i`` of each tetrahedron, opposite its vertex ``i``."""
+    return cells[:, torch.tensor(_TET_FACES, device=cells.device)]
+
+
+def _face_key(mesh, faces):
+    """One integer per face, the same whatever the order of its vertices."""
+    n = mesh.n_points
+    if n ** 3 >= 2 ** 63:
+        raise ValueError("too many points for a 64-bit face key")
+    s = faces.sort(dim=-1).values
+    return (s[..., 0] * n + s[..., 1]) * n + s[..., 2]
+
+
+def _facing_out(points, triangles, opposite):
+    """``triangles`` flipped where they face ``opposite`` (the fourth vertex)."""
+    a, b, c = (points[triangles[:, i]] for i in range(3))
+    inward = (torch.linalg.cross(b - a, c - a) * (points[opposite] - a)).sum(-1) > 0
+    triangles = triangles.clone()
+    triangles[inward] = triangles[inward][:, [0, 2, 1]]
+    return triangles
+
+
+def _frame(path, columns=None, skip=1):
+    """The whitespace-separated rows of a mesh text file, after ``skip`` lines."""
+    import pandas as pd
+    return pd.read_csv(path, sep=r"\s+", header=None, skiprows=skip,
+                       usecols=None if columns is None else list(columns))
+
+
+def _table(path, columns=None, skip=1):
+    """The same, as an array, for files of numbers only."""
+    return _frame(path, columns, skip).to_numpy()
+
+
+def _write(path, header, frame):
+    """A mesh text file: the ``header`` line, then one row per line."""
+    with open(path, "w") as f:
+        f.write(f"{header}\n")
+        frame.to_csv(f, sep=" ", header=False, index=False, float_format="%.10g")
+
+
+def _numpy(values):
+    """A NumPy array of ``values``, from the host if they are a tensor."""
+    if isinstance(values, torch.Tensor):
+        return values.detach().cpu().numpy()
+    return np.asarray(values)
 
 
 def _self_test() -> None:  # pragma: no cover - developer sanity check
@@ -1047,7 +1073,6 @@ def _self_test() -> None:  # pragma: no cover - developer sanity check
             ref[axis] = sign
             err = (nrm - ref).abs().max().item()
             assert err < 1e-12, f"order {order} face {name}: normal error {err}"
-        # total volume
         print(f"order {order}: face orientation OK, {mesh.n_cells} cells, "
               f"{mesh.n_points} nodes")
 

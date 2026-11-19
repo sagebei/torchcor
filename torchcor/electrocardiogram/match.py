@@ -1,10 +1,10 @@
 """
-Overlay torchcor's 12-lead ECG on the openCARP ground truth, in the openCARP
+Overlay TorchCor's 12-lead ECG on the reference ECG (its results folder under base_dir), in the
 HC2 plot style (3x4 layout, [mV] vs [ms]).
 
 Inputs (derived from base_dir):
   - torchcor : <base>/torchcor_results/torchcor_ecg.npz   (written by run_ecg.py)
-  - openCARP : <base>/opencarp_results/SIM_EP/ECG_lead_field.dat
+  - reference: SIM_EP/ECG_lead_field.dat in the reference results folder
 Output:
   - match.png   (+ per-lead correlation / RMSE printed to stdout)
 """
@@ -22,12 +22,12 @@ out_png      = Path(__file__).resolve().parent / "match.png"
 
 # Lead column order in ECG_lead_field.dat (after the time column).
 order = ["I", "II", "III", "aVR", "aVL", "aVF", "V1", "V2", "V3", "V4", "V5", "V6"]
-# Figure layout matching the openCARP HC2 plot: (display label, data key).
+# Figure layout matching the reference HC2 plot: (display label, data key).
 grid = [("LI", "I"),    ("aVR", "aVR"), ("V1", "V1"), ("V4", "V4"),
         ("LII", "II"),  ("aVL", "aVL"), ("V2", "V2"), ("V5", "V5"),
         ("LIII", "III"),("aVF", "aVF"), ("V3", "V3"), ("V6", "V6")]
 
-# ---- load openCARP ground truth ----
+# ---- load the reference ----
 oc = np.loadtxt(opencarp_ecg)
 t_oc = oc[:, 0]
 oc_lead = {n: oc[:, 1 + i] for i, n in enumerate(order)}
@@ -42,12 +42,12 @@ dt = float(data["dt_ms"]) if "dt_ms" in data.files else 1.0
 tc_lead = {n: data[n] for n in order}
 t_tc = np.arange(len(tc_lead["I"])) * dt
 
-# ---- overlay plot (openCARP vs torchcor) ----
+# ---- overlay plot (reference vs TorchCor) ----
 fig, axes = plt.subplots(3, 4, figsize=(16, 9))
 fig.suptitle("HC2", fontsize=16)
 for ax, (disp, key) in zip(axes.flat, grid):
-    ax.plot(t_oc, oc_lead[key], color="crimson", lw=1.6, label="openCARP")
-    ax.plot(t_tc, tc_lead[key], color="navy", lw=1.2, ls="--", label="torchcor")
+    ax.plot(t_oc, oc_lead[key], color="crimson", lw=1.6, label="Reference")
+    ax.plot(t_tc, tc_lead[key], color="navy", lw=1.2, ls="--", label="TorchCor")
     ax.set_title(disp, fontsize=13)
     ax.set_xlim(0, 500); ax.set_ylim(-5, 4.2)
     ax.set_xticks([0, 150, 300, 450]); ax.set_yticks([-4, -2, 0, 2, 4])

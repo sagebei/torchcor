@@ -22,7 +22,7 @@ simulation_time = 500
 dt = 0.01
 snapshot_interval = 1
 
-# openCARP monodomain.par uses TT2 with "flags=EPI" for all 5 tags
+# The reference monodomain.par uses TT2 with "flags=EPI" for all 5 tags
 # (no transmural heterogeneity).  Match that here.
 im = TenTusscherPanfilov(cell_type="EPI", dt=dt, dtype=dtype)
 simulator = Monodomain(ionic_models=[im], T=simulation_time, dt=dt, dtype=dtype, mass_lumping=True)

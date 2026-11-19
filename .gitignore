@@ -2,6 +2,13 @@
 __pycache__/
 *.py[cod]
 *$py.class
+Edward/*
+Edward/
+
+*.pkl
+*.pickle
+*.h5
+*.xdmf
 
 # mesh files
 *.vtk
@@ -201,3 +208,9 @@ cython_debug/
 
 # electromechanics demo output
 torchcor/electromechanics/tissue_output/
+
+# demo inputs, outputs and the paper, kept out of version control
+demo/em/Bei
+torchcor/paper/
+manuscript/
+.vscode/

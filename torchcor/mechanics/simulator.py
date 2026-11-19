@@ -1,37 +1,15 @@
-"""The mechanics simulation, assembled from its parts.
+"""High-level entry point: :class:`Mechanics` holds the parts and solves.
 
-Each module builds its own objects; :class:`Mechanics` takes them and solves.
-Read a script top to bottom and it goes geometry, material, boundary, solve::
+Units follow the inputs and must be consistent (e.g. mm and kPa). With ``mesh``
+a :class:`StructuredBoxMesh` (as in the package example)::
 
-    from torchcor.mechanics import Mechanics
-    from torchcor.mechanics.mesh import StructuredBoxMesh
-    from torchcor.mechanics.material import GuccioneMaterial, IsochoricMaterial, MaterialAxes
-    from torchcor.mechanics.boundary import DirichletBC, RobinBC, FollowerPressure
-
-    # geometry, and the device everything else follows
-    mesh = StructuredBoxMesh((0, 0, 0), (10, 1, 1), (40, 4, 4), order=2,
-                             device="cuda")
-
-    # how the tissue behaves
-    material = IsochoricMaterial(GuccioneMaterial(C=2, bf=8, bt=2, bfs=4))
-    fibres = MaterialAxes(f=(1, 0, 0))
-
-    # what holds it, and what pushes it
-    fixed = DirichletBC.on_surface(mesh, "x-")
-    load = FollowerPressure.on_surface(mesh, "z-", 0.004)
-
-    # put it together and solve
-    sim = Mechanics(mesh, material, axes=fibres, boundary=[fixed, load])
+    sim = Mechanics(mesh, IsochoricMaterial(GuccioneMaterial(C=2, bf=8, bt=2, bfs=4)),
+                    axes=MaterialAxes(f=(1, 0, 0)),
+                    boundary=[DirichletBC.on_surface(mesh, "x-"),
+                              FollowerPressure.on_surface(mesh, "z-", 0.004)])
     u = sim.solve()
     sim.to_vtk("beam.vtu")
     sim.to_png("beam.png")
-
-``Mechanics`` owns no numerics of its own.  It holds the parts, hands them to
-:mod:`torchcor.mechanics.assembly` and :mod:`torchcor.mechanics.solver`, and
-gives back the displacement -- so any part can be replaced without touching it.
-Problems 2 and 3 are the same script with a ventricular mesh, a pressure on
-``"endo"``, and for problem 3 an :class:`ActiveStressMaterial` wrapped around
-the passive law.
 """
 
 from __future__ import annotations
@@ -59,36 +37,29 @@ class Mechanics:
     Parameters
     ----------
     mesh:
-        The geometry, with its surfaces named.  It also fixes the device and
-        dtype of the whole simulation -- there is one place that decides, and
-        this is it.
+        Geometry with named surfaces; also fixes device and dtype.
     material:
-        Passive constitutive law, e.g. :class:`GuccioneMaterial`.  Wrap it in
-        :class:`ActiveStressMaterial` to add contraction.
+        Constitutive law; wrap in :class:`ActiveStressMaterial` for contraction.
     axes:
-        Local fibre frame; ``None`` means the material's own axes are the
-        global ones.
+        Fibre frame; ``None`` uses the global axes.
     boundary:
-        Prescribed displacements (:class:`DirichletBC`), surface loads
-        (:class:`FollowerPressure`) and elastic/viscous support
-        (:class:`RobinBC`), in any order.  Anything that can compute its own
-        ``contribution`` counts as a load, so a new kind of load needs no
-        change here.
+        :class:`DirichletBC`, :class:`RobinBC` and loads (anything with a
+        ``contribution`` method, e.g. :class:`FollowerPressure`), in any order.
     bulk_modulus:
-        Augmented Lagrangian penalty enforcing incompressibility.  It affects
-        conditioning, not the converged answer.  ``None`` leaves volume to the
-        material, for a law that carries its own volumetric term.
-    density:
-        Mass per unit reference volume.  Required by :meth:`solve_dynamic`
-        and ignored by the quasi-static :meth:`solve`.
-    viscosity:
-        Kelvin-Voigt coefficient of a viscous stress ``eta * dE/dt``, which
-        damps the motion.  Only acts in a dynamic solve.
-    quadrature_order:
-        Gauss points per axis. The default follows the element's polynomial
-        degree; increase this for an integration-convergence check.
+        Incompressibility penalty (conditioning only); ``None`` leaves volume
+        to the material.
+    density, viscosity:
+        Mass per reference volume and Kelvin-Voigt coefficient of
+        ``eta * dE/dt``; used by :meth:`solve_dynamic` only.
+    quadrature_order, surface_quadrature_order, quadrature_rule:
+        Gauss points per axis (default: element degree), or explicit volume
+        points and weights.
     chunk_size:
-        Elements processed together during assembly, controlling peak memory.
+        Elements assembled together; bounds peak memory.
+    tangent_dtype:
+        Precision of element stiffness contractions only; ``None`` = mesh's.
+    compile:
+        Compile element assembly with ``torch.compile``.
     """
 
     def __init__(
@@ -103,7 +74,10 @@ class Mechanics:
         viscosity: float = 0.0,
         quadrature_order: Optional[int] = None,
         surface_quadrature_order: Optional[int] = None,
+        quadrature_rule=None,
         chunk_size: int = 2048,
+        tangent_dtype: Optional[torch.dtype] = None,
+        compile: bool = False,
     ) -> None:
         self.mesh = mesh
         self.material = material
@@ -113,7 +87,10 @@ class Mechanics:
         self.viscosity = float(viscosity)
         self.quadrature_order = quadrature_order
         self.surface_quadrature_order = surface_quadrature_order
+        self.quadrature_rule = quadrature_rule
         self.chunk_size = chunk_size
+        self.tangent_dtype = tangent_dtype
+        self.compile = bool(compile)
         self.dtype = mesh.dtype
         self.device = mesh.device
 
@@ -144,13 +121,7 @@ class Mechanics:
 
     # ----------------------------------------------------------------- solve
     def _build(self, restrained: bool = True) -> FiniteStrainProblem:
-        """The assembled problem.
-
-        ``restrained`` asks for the static well-posedness check: with nothing
-        holding it a static body has a rigid-body nullspace and no unique
-        equilibrium.  A *dynamic* body needs no holding -- mass and initial
-        conditions define the motion -- so the check does not apply there.
-        """
+        """The assembled problem; ``restrained`` rejects an unsupported static body."""
         if restrained and not self.dirichlet and not self.support:
             raise RuntimeError("nothing restrains the body: add a DirichletBC "
                                "or a RobinBC")
@@ -161,7 +132,10 @@ class Mechanics:
             pressures=self.loads, robin=self.support,
             quadrature_order=self.quadrature_order,
             surface_quadrature_order=self.surface_quadrature_order,
+            quadrature_rule=self.quadrature_rule,
             chunk_size=self.chunk_size,
+            tangent_dtype=self.tangent_dtype,
+            compile=self.compile,
         )
         return self.problem
 
@@ -176,9 +150,8 @@ class Mechanics:
               raise_on_failure: bool = True, **options) -> torch.Tensor:
         """Ramp the loads from zero to full and return the displacement.
 
-        Failure raises by default. Use ``raise_on_failure=False`` to inspect
-        a partial solution and ``sim.report``. Extra keyword arguments go to
-        :class:`QuasiStaticSolver`.
+        ``raise_on_failure=False`` keeps a partial solution and ``sim.report``.
+        Extra keyword arguments go to :class:`QuasiStaticSolver`.
         """
         solver = QuasiStaticSolver(self._build(), load_steps=load_steps,
                                    verbose=verbose, **options)
@@ -190,13 +163,10 @@ class Mechanics:
                       u0: Optional[torch.Tensor] = None,
                       v0: Optional[torch.Tensor] = None,
                       **options) -> torch.Tensor:
-        """March the loads through time and return the final displacement.
+        """March to ``t_end`` in steps ``dt``; return the final displacement.
 
-        Loads that vary in time are given as schedules -- a callable pressure
-        or active tension -- which the integrator evaluates at each step.
-        ``observer(t, u, v, a)`` sees every accepted step, which is how a time
-        history is recorded.  Extra keyword arguments go to
-        :class:`DynamicSolver`.
+        Time-varying loads are callables; ``observer(t, u, v, a)`` sees each
+        accepted step. Extra keyword arguments go to :class:`DynamicSolver`.
         """
         solver = DynamicSolver(self._build(restrained=False), dt=dt,
                                verbose=verbose, **options)
@@ -216,12 +186,7 @@ class Mechanics:
         return None if self.problem is None else self.problem.volumetric
 
     def volume_report(self, n_gauss: int = 6) -> dict:
-        """How well incompressibility actually holds, measured independently.
-
-        ``n_gauss`` points per axis sample the local error left by the weak
-        mixed constraint. Using a denser rule than assembly checks between
-        the integration points as well.
-        """
+        """``|J - 1|`` statistics at ``n_gauss`` points per axis (denser than assembly)."""
         self._solved()
         return self.problem.volume_diagnostics(self.u, n_gauss=n_gauss)
 
@@ -229,6 +194,13 @@ class Mechanics:
         """Volume-weighted RMS ``|J - 1|`` in each element, same rule."""
         self._solved()
         return self.problem.volume_error_per_cell(self.u, n_gauss=n_gauss)
+
+    def cell_fields(self, load_factor: Optional[float] = None,
+                    time: float = 0.0) -> dict:
+        """Cell J, volume error, Green-Lagrange strain, Cauchy stress (global axes)."""
+        self._solved()
+        factor = self.report.load_factor if load_factor is None else load_factor
+        return self.problem.cell_fields(self.u, load_factor=factor, time=time)
 
     @property
     def displacement(self) -> torch.Tensor:
@@ -240,21 +212,13 @@ class Mechanics:
         return self.mesh.points + self.displacement
 
     def probe(self, points, **locate) -> torch.Tensor:
-        """Where undeformed ``points`` end up.
-
-        Keyword arguments reach the mesh locator; see ``mesh.locate`` for the
-        residual tolerance and the policy for points outside the mesh.
-        """
+        """Deformed position of reference ``points``; kwargs go to ``mesh.locate``."""
         self._solved()
         pts = torch.as_tensor(points, dtype=self.dtype, device=self.device)
         return self.mesh.interpolate(self.deformed(), pts, **locate)
 
     def to_vtk(self, path: Union[str, Path]) -> Path:
-        """Write one ``.vtu``: reference mesh plus the displacement field.
-
-        Both shapes come from the single file -- open it for the undeformed
-        body, then apply ParaView's "Warp By Vector" on ``displacement``.
-        """
+        """Write the reference mesh with ``displacement`` to one ``.vtu`` (warp in ParaView)."""
         u = self.displacement
         return write_mesh(path, self.mesh, point_data={
             "displacement": u, "displacement_magnitude": u.norm(dim=1)})

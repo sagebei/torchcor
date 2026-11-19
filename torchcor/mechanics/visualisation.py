@@ -1,32 +1,21 @@
-"""VTK output for :mod:`torchcor.mechanics`.
+"""VTK and PNG output for :mod:`torchcor.mechanics`; no ``vtk``/``meshio`` needed.
 
-Writes ParaView-readable XML VTK files with **no third-party dependencies** --
-no ``vtk``, ``meshio`` or ``pyvista`` needed, which keeps the mechanics module
-importable anywhere torch is.
+* Binary legacy VTK, for large meshes and time series: :func:`write_vtk` (one
+  file) and :class:`VtkSeries` (one file per time plus a ParaView
+  ``.vtk.series`` index).
+* ASCII XML, for small meshes and figures: :func:`write_vtu` (generic grid),
+  :func:`write_mesh` / :func:`write_deformed` (reference / warped mesh),
+  :func:`write_points`, :func:`write_polyline`, :func:`write_scene` (all of
+  these in one call) and :func:`write_pvd` (a load-step or time collection).
+* :func:`render_deformation`: reference and deformed shapes as a PNG.
 
-The module is one generic writer plus a few thin wrappers::
-
-    write_vtu       generic unstructured grid (points + one cell type)
-    write_mesh      a hexahedral mesh, in its reference configuration
-    write_deformed  the same mesh warped by a displacement field
-    write_points    marker points
-    write_polyline  a curve through a list of points
-    write_scene     reference + deformed + markers + curves, in one call
-    write_pvd       a ParaView collection, for load-step or time series
-
-Reproducing figure 1 of Land et al. (2015) -- the reference beam below its
-deformed solution, with the probe node, the mid-line and the strain points
-marked -- is a single :func:`write_scene` call.  The benchmarks themselves
-report with :func:`render_deformation`; see
-``torchcor.mechanics.benchmark.land.p1.write_figure``.
-
-High-order cells are written as ``p ** 3`` linear sub-hexahedra rather than as
-VTK Lagrange cells: every ParaView version renders them, and the subdivision
-resolves the curved solution instead of flattening it.
+High-order cells are written as ``p ** 3`` linear sub-hexahedra, which any
+ParaView renders.
 """
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Dict, Iterable, Mapping, Optional, Sequence
 
@@ -46,6 +35,8 @@ __all__ = [
     "write_scene",
     "write_pvd",
     "render_deformation",
+    "write_vtk",
+    "VtkSeries",
 ]
 
 VTK_VERTEX = 1
@@ -54,9 +45,7 @@ VTK_POLY_LINE = 4
 VTK_HEXAHEDRON = 12
 
 
-# ---------------------------------------------------------------------------
-#  Helpers
-# ---------------------------------------------------------------------------
+# ---- Helpers
 
 def _as_numpy(a, dtype=None) -> np.ndarray:
     if isinstance(a, torch.Tensor):
@@ -91,9 +80,7 @@ def _data_arrays(data: Optional[Mapping[str, object]], n: int,
     return lines
 
 
-# ---------------------------------------------------------------------------
-#  Generic writer
-# ---------------------------------------------------------------------------
+# ---- Generic writer
 
 def write_vtu(
     path: str | Path,
@@ -103,19 +90,11 @@ def write_vtu(
     point_data: Optional[Mapping[str, object]] = None,
     cell_data: Optional[Mapping[str, object]] = None,
 ) -> Path:
-    """Write an unstructured grid of a single cell type to a ``.vtu`` file.
+    """Write an ASCII ``.vtu`` grid of one cell type.
 
-    Parameters
-    ----------
-    points:
-        ``(n_points, 3)`` coordinates.
-    cells:
-        ``(n_cells, nodes_per_cell)`` connectivity into ``points``.
-    cell_type:
-        VTK cell type id, e.g. :data:`VTK_HEXAHEDRON`.
-    point_data, cell_data:
-        Optional ``name -> array`` mappings; arrays are reshaped to
-        ``(n, n_components)``.
+    ``points`` is ``(n_points, 3)``, ``cells`` ``(n_cells, nodes_per_cell)``,
+    ``cell_type`` a VTK id (e.g. :data:`VTK_HEXAHEDRON`); ``point_data`` and
+    ``cell_data`` map names to arrays reshaped to ``(n, n_components)``.
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -154,9 +133,7 @@ def write_vtu(
     return path
 
 
-# ---------------------------------------------------------------------------
-#  Mesh wrappers
-# ---------------------------------------------------------------------------
+# ---- Mesh wrappers
 
 def write_mesh(
     path: str | Path,
@@ -164,11 +141,7 @@ def write_mesh(
     point_data: Optional[Mapping[str, object]] = None,
     cell_data: Optional[Mapping[str, object]] = None,
 ) -> Path:
-    """Write a hexahedral mesh in its reference configuration.
-
-    ``mesh`` needs a ``points`` attribute and a ``linear_cells()`` method, i.e.
-    any :class:`torchcor.mechanics.mesh.HexMesh`.
-    """
+    """Write a mesh (``points`` and ``linear_cells()``) in its reference configuration."""
     if not hasattr(mesh, "linear_cells"):
         raise TypeError(f"{type(mesh).__name__} has no linear_cells(); expected a HexMesh")
     return write_vtu(path, mesh.points, mesh.linear_cells(),
@@ -183,11 +156,9 @@ def write_deformed(
     point_data: Optional[Mapping[str, object]] = None,
     cell_data: Optional[Mapping[str, object]] = None,
 ) -> Path:
-    """Write a mesh warped by the displacement field ``u``.
+    """Write a mesh warped by ``u``, with ``displacement`` and its magnitude attached.
 
-    ``displacement`` and ``displacement_magnitude`` are attached automatically
-    (a supplied ``point_data`` entry of the same name wins), so the result can
-    be colour-mapped straight away.
+    A ``point_data`` entry of the same name overrides them.
     """
     disp = _as_numpy(u, float).reshape(-1, 3)
     pts = _as_numpy(mesh.points, float).reshape(-1, 3) + disp
@@ -203,9 +174,7 @@ def write_deformed(
                      point_data=fields, cell_data=cell_data)
 
 
-# ---------------------------------------------------------------------------
-#  Marker wrappers
-# ---------------------------------------------------------------------------
+# ---- Marker wrappers
 
 def write_points(path: str | Path, points,
                  point_data: Optional[Mapping[str, object]] = None) -> Path:
@@ -225,9 +194,7 @@ def write_polyline(path: str | Path, points,
     return write_vtu(path, pts, cells, VTK_POLY_LINE, point_data=point_data)
 
 
-# ---------------------------------------------------------------------------
-#  Scene and series
-# ---------------------------------------------------------------------------
+# ---- Scene and series
 
 def write_scene(
     directory: str | Path,
@@ -238,22 +205,11 @@ def write_scene(
     curves: Optional[Mapping[str, object]] = None,
     point_data: Optional[Mapping[str, object]] = None,
 ) -> Dict[str, Path]:
-    """Write a whole ParaView scene into ``directory``.
+    """Write a ParaView scene into ``directory``; returns ``name -> Path``.
 
-    Produces ``<name>_reference.vtu``, and -- when ``u`` is given --
-    ``<name>_deformed.vtu``, plus one file per entry of ``markers`` (point sets)
-    and ``curves`` (polylines).  Open them together in ParaView to build a
-    figure like figure 1 of Land et al. (2015).
-
-    Parameters
-    ----------
-    markers, curves:
-        ``name -> (n, 3)`` coordinate arrays, already in the configuration you
-        want them drawn in.
-
-    Returns
-    -------
-    ``name -> Path`` for every file written.
+    Files: ``<name>_reference.vtu``, ``<name>_deformed.vtu`` if ``u`` is given,
+    and one per ``markers`` (points) and ``curves`` (polylines) entry, each a
+    ``name -> (n, 3)`` array in the configuration to draw.
     """
     directory = Path(directory)
     written: Dict[str, Path] = {
@@ -271,9 +227,8 @@ def write_scene(
 
 def write_pvd(path: str | Path, files: Sequence[str | Path],
               times: Optional[Sequence[float]] = None) -> Path:
-    """Write a ``.pvd`` collection so ParaView animates a series of ``.vtu`` files.
+    """Write a ``.pvd`` collection of ``.vtu`` files; ``times`` defaults to ``0, 1, ...``.
 
-    Useful for load-step or time series; ``times`` defaults to ``0, 1, 2, ...``.
     Paths are stored relative to the ``.pvd`` file when possible.
     """
     path = Path(path)
@@ -303,9 +258,7 @@ def write_pvd(path: str | Path, files: Sequence[str | Path],
     return path
 
 
-# ---------------------------------------------------------------------------
-#  Figures
-# ---------------------------------------------------------------------------
+# ---- Figures
 
 # The six quadrilateral faces of a VTK_HEXAHEDRON, in its node ordering.
 _HEX_FACES = np.array([[0, 1, 2, 3], [4, 5, 6, 7], [0, 1, 5, 4],
@@ -332,17 +285,11 @@ def render_deformation(
     alpha: float = 1.0,
     dpi: int = 110,
 ) -> Path:
-    """Render the reference and deformed shapes to a single PNG.
+    """Render reference (grey) and deformed (coloured by ``|u|``) shapes to a PNG.
 
-    The undeformed body is drawn translucent grey and the deformed one coloured
-    by displacement magnitude -- the arrangement used by figure 1 of Land et al.
-    (2015).  Optional ``points`` and ``curves`` (``label -> (n, 3)`` arrays,
-    already in the configuration you want them drawn in) are overlaid and
-    labelled.  Lower ``alpha`` when the deformed body encloses the reference
-    one, as an inflating chamber does, so both stay visible.
-
-    Requires matplotlib, which is imported lazily so the rest of the module
-    stays dependency-free.
+    Layout of figure 1 of Land et al. (2015). ``points``/``curves``
+    (``label -> (n, 3)``) are overlaid; lower ``alpha`` when the deformed body
+    encloses the reference. Requires matplotlib (imported lazily).
     """
     import matplotlib
     matplotlib.use("Agg")
@@ -379,8 +326,7 @@ def render_deformation(
         ax.scatter(*_as_numpy(pts, float).reshape(-1, 3).T, s=45, label=label,
                    depthshade=False, zorder=11)
 
-    # True proportions: a 10 x 1 x 1 beam should look like one, so the box
-    # aspect follows the data extents rather than being forced to a cube.
+    # True proportions: box aspect follows the data extents.
     lo = np.minimum(X.min(axis=0), x.min(axis=0))
     hi = np.maximum(X.max(axis=0), x.max(axis=0))
     pad = 0.04 * float((hi - lo).max())
@@ -390,7 +336,7 @@ def render_deformation(
     ax.set_zlim(lo[2], hi[2])
     ax.set_box_aspect(tuple(np.maximum(hi - lo, 1e-9)))
     ax.view_init(elev=elev, azim=azim)
-    # A slender body gets very few ticks on its short axes, or they collide.
+    # Few ticks, so a slender body's short axes stay legible.
     for axis in (ax.xaxis, ax.yaxis, ax.zaxis):
         axis.set_major_locator(MaxNLocator(4))
     ax.tick_params(labelsize=8)
@@ -405,3 +351,103 @@ def render_deformation(
     fig.savefig(path, dpi=dpi, bbox_inches="tight")
     plt.close(fig)
     return path
+
+
+# ---- Binary legacy VTK, for large meshes and time series
+
+#: VTK cell type for each number of nodes per cell.
+CELL_TYPES = {2: 3,       # line
+              3: 5,       # triangle
+              4: 10,      # tetrahedron
+              8: 12,      # hexahedron
+              10: 24}     # quadratic tetrahedron
+
+
+def write_vtk(path, points, cells, point_data=None, cell_data=None, cell_type=None):
+    """Write binary legacy VTK of one cell type; returns the path.
+
+    ``cell_type`` defaults from the nodes per cell; a quadrilateral must pass 9.
+    """
+    path = Path(path)
+    points, cells = _array(points), _array(cells)
+    if cell_type is None:
+        if cells.shape[1] not in CELL_TYPES:
+            raise ValueError(f"no default VTK type for {cells.shape[1]} nodes per cell")
+        cell_type = CELL_TYPES[cells.shape[1]]
+    n, m = len(points), len(cells)
+    with open(path, "wb") as f:
+        f.write(f"# vtk DataFile Version 3.0\n{path.stem}\nBINARY\n"
+                f"DATASET UNSTRUCTURED_GRID\nPOINTS {n} float\n".encode())
+        f.write(_big(points, ">f4"))
+        size = cells.shape[1] + 1
+        f.write(f"\nCELLS {m} {m * size}\n".encode())
+        f.write(_big(np.hstack([np.full((m, 1), cells.shape[1]), cells]), ">i4"))
+        f.write(f"\nCELL_TYPES {m}\n".encode() + _big(np.full(m, cell_type), ">i4"))
+        _write_data(f, "POINT_DATA", n, point_data)
+        _write_data(f, "CELL_DATA", m, cell_data)
+        f.write(b"\n")
+    return path
+
+
+class VtkSeries:
+    """Files ``name_0000.vtk``, ``name_0001.vtk``, ... in ``directory``, one per time.
+
+    Each :meth:`write` rewrites the ``name.vtk.series`` index; open that in
+    ParaView to animate in simulation time.
+    """
+
+    def __init__(self, directory, name):
+        self.directory = Path(directory)
+        self.name = name
+        self.files = []
+        self.directory.mkdir(parents=True, exist_ok=True)
+
+    @property
+    def index(self):
+        return self.directory / f"{self.name}.vtk.series"
+
+    def write(self, time, points, cells, point_data=None, cell_data=None, cell_type=None):
+        """Write the next file, for ``time``, as :func:`write_vtk` does; returns its path."""
+        path = write_vtk(self.directory / f"{self.name}_{len(self.files):04d}.vtk",
+                         points, cells, point_data, cell_data, cell_type)
+        self.files.append({"name": path.name, "time": float(time)})
+        self.index.write_text(json.dumps({"file-series-version": "1.0",
+                                          "files": self.files}, indent=1) + "\n")
+        return path
+
+
+def _write_data(f, section, count, data):
+    """One ``POINT_DATA`` or ``CELL_DATA`` section, if there is anything in it."""
+    if not data:
+        return
+    f.write(f"\n{section} {count}\n".encode())
+    for name, values in data.items():
+        values = _array(values)
+        if " " in name:
+            raise ValueError(f"VTK field names cannot contain spaces: {name!r}")
+        if len(values) != count:
+            raise ValueError(f"{name}: {len(values)} values for {count} items")
+        if values.ndim == 1 and np.issubdtype(values.dtype, np.integer):
+            f.write(f"SCALARS {name} int 1\nLOOKUP_TABLE default\n".encode())
+            f.write(_big(values, ">i4"))
+        elif values.ndim == 1:
+            f.write(f"SCALARS {name} float 1\nLOOKUP_TABLE default\n".encode())
+            f.write(_big(values, ">f4"))
+        elif values.shape[1] == 3:
+            f.write(f"VECTORS {name} float\n".encode() + _big(values, ">f4"))
+        else:
+            f.write(f"FIELD FieldData 1\n{name} {values.shape[1]} {count} float\n".encode())
+            f.write(_big(values, ">f4"))
+        f.write(b"\n")
+
+
+def _array(values):
+    """A NumPy array of ``values``, from the host if they are a tensor."""
+    if isinstance(values, torch.Tensor):
+        return values.detach().cpu().numpy()
+    return np.asarray(values)
+
+
+def _big(values, dtype):
+    """``values`` as big-endian bytes, as legacy binary VTK requires."""
+    return np.ascontiguousarray(values, dtype=dtype).tobytes()

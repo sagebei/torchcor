@@ -184,7 +184,7 @@ class Triangulation:
     def readMesh(self,filename: str):
         """function readMesh(filename)
         determines the mesh format from the file extension
-        (carp format of a binary .pkl file) and reads a mesh 
+        (.pts/.elem/.lon files or a binary .pkl file) and reads a mesh 
         """
         fname = os.path.split(filename)[-1]
         tmp    = fname.rfind('.') 
@@ -217,7 +217,7 @@ class Triangulation:
 
     def exportCarpFormat(self,foutPrefix: str):
         """function exportCarpFormat(foutPrefix)
-        exports the mesh in carp format (*.pts*, *.elem*, *.lon*), with prefix `foutPrefix`
+        exports the mesh as *.pts*, *.elem* and *.lon* files, with prefix `foutPrefix`
         Prefix must contain the path.
         """
         try:
@@ -327,7 +327,7 @@ class Triangulation:
         '''This function reads a mesh in .pkl format
         The input data is a pkl file with a mesh having
         data of type numpy and containing the basic entries 
-        of a carp mesh
+        of a .pts/.elem/.lon mesh
         '''
         try:
             mesh0        = pickle.load(open(fname,'rb'))
@@ -342,8 +342,8 @@ class Triangulation:
             raise
 
     def __readMeshCarpFormat(self,fsuffix: str):
-        '''This function reads a mesh in a carp format. It takes
-        the prefix of the carp files (.elem, .lon, .pts) as the input
+        '''This function reads a mesh in .pts/.elem/.lon files. It takes
+        the prefix of the mesh files (.elem, .lon, .pts) as the input
         '''
         try:
             reader = CarpMeshReader()

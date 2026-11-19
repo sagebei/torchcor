@@ -20,8 +20,8 @@ _INF = 1.0e9
 _INF2 = 5.0e8
 
 # Action-potential foot current, I_foot(s) = A_F/tau_F * exp(s/tau_F) over
-# s = t - t_a in [0, T_FOOT], off once Vm reaches V_TH.  These are openCARP's
-# dream.Idiff values; set_foot_current overrides them, per ionic region if wanted.
+# s = t - t_a in [0, T_FOOT], off once Vm reaches V_TH.  These are the reference
+# simulations' values; set_foot_current overrides them, per ionic region if wanted.
 FOOT_AMP = 0.91          # A_F    (mV)
 TAU_FOOT = 0.25          # tau_F  (ms)
 V_TH = -30.0             # V_th   (mV)
@@ -76,7 +76,7 @@ def build_metric(fibres, sheets, cv_l, cv_t, cv_n, device, dtype):
     cv_n   : (E,)   ... normal to the sheet                    (mm/ms)
 
     With a sheet direction the metric is orthotropic -- the three speeds
-    openCARP's ``dream.vel_l``, ``vel_t`` and ``vel_n`` describe:
+    ``vel_l``, ``vel_t`` and ``vel_n`` describe:
 
         M = ff^T/cv_l^2 + ss^T/cv_t^2 + nn^T/cv_n^2,    n = f x s.
 
@@ -408,7 +408,7 @@ class Eikonal:
         """Conduction velocities (mm/ms, i.e. numerically m/s) per region.
 
         ``vel_l`` is along the fibre, ``vel_t`` across it within the sheet and
-        ``vel_n`` normal to the sheet -- openCARP's ``dream.vel_l/_t/_n``.
+        ``vel_n`` normal to the sheet.
         ``vel_n`` defaults to ``vel_t``, which is the transversely isotropic
         case and the only one a mesh without sheet directions can represent.
         """
@@ -444,7 +444,7 @@ class ReactionEikonal(Monodomain):
       * default: an action-potential foot current  (A_F / tau_F) * exp((t - t_a) / tau_F)
         in the window [t_a, t_a + T_foot], switched off once Vm reaches V_th.
         A_F, tau_F, V_th and T_foot are prescribed, not derived: the defaults are
-        openCARP's, which were chosen for its reference setup, and a different
+        those of the reference simulations, and a different
         ionic model may well need different ones.  `set_foot_current` changes
         them, per ionic region if wanted.
       * opt-in via `set_diffusion_current(...)`: a triple-Gaussian diffusion
@@ -477,11 +477,18 @@ class ReactionEikonal(Monodomain):
     activation time: the voltage-derived LAT, which `activation_map` computes
     from the Vm history, is an output of the reaction stage and will differ from
     the prescribed field by the foot's rise time.  Compare like with like.
+
+    ``calcium_getter(model)`` optionally reads current cytosolic calcium in
+    micromolar for contraction callbacks. Supply it for a user-defined ionic
+    model or another calcium convention; the ionic model itself is unchanged.
     """
 
     def __init__(self, ionic_models, T, dt, diffusion=False,
-                 device=None, dtype=None, mass_lumping=False):
+                 device=None, dtype=None, mass_lumping=False, calcium_getter=None):
         super().__init__(ionic_models, T, dt, device=device, dtype=dtype, mass_lumping=mass_lumping)
+        if calcium_getter is not None and not callable(calcium_getter):
+            raise TypeError("calcium_getter must be a callable taking an ionic model")
+        self.calcium_getter = calcium_getter
 
         self.diffusion = diffusion          # False = R-E (no diffusion); True = R-E+ (with diffusion solve)
         self.foot_amp = FOOT_AMP            # foot amplitude A_F (mV)
@@ -524,7 +531,7 @@ class ReactionEikonal(Monodomain):
         """Conduction velocities (mm/ms == m/s) per region for the eikonal solve.
 
         ``vel_l`` is along the fibre, ``vel_t`` across it within the sheet and
-        ``vel_n`` normal to the sheet -- openCARP's ``dream.vel_l/_t/_n``.
+        ``vel_n`` normal to the sheet.
         ``vel_n`` defaults to ``vel_t``, which is the transversely isotropic
         case and the only one a mesh without sheet directions can represent.
         """
@@ -586,14 +593,14 @@ class ReactionEikonal(Monodomain):
     #: hold micromolar between calls, though they reach that by different
     #: internal scalings, so the list is explicit rather than assumed.
     #: ``model name -> (attribute, factor to micromolar)``.  Most models update
-    #: ``Cai`` in place and it is current.  Tomek20 is the exception: it forms
+    #: ``Cai`` in place and it is current.  ToRORdDynCl is the exception: it forms
     #: ``Cai`` from the *previous* ``Cai_mM`` and publishes both, so reading
     #: ``Cai`` returns the calcium of one step ago.  Its live state is
     #: ``Cai_mM`` in millimolar, so that is what is read -- an adapter here,
     #: leaving the ionic equations alone.
     CALCIUM_MODELS = {"TenTusscherPanfilov": ("Cai", 1.0),
-                      "Tomek19": ("Cai", 1.0),
-                      "Tomek20": ("Cai_mM", 1.0e3),
+                      "ToRORd": ("Cai", 1.0),
+                      "ToRORdDynCl": ("Cai_mM", 1.0e3),
                       "TWorld": ("Cai", 1.0),
                       "OHaraRudy": ("Cai", 1.0),
                       "CourtemancheRamirezNattel": ("Cai", 1.0)}
@@ -602,20 +609,45 @@ class ReactionEikonal(Monodomain):
         """Cytosolic calcium in micromolar, per node, on the device.
 
         Written into ``out`` when given, so a caller stepping a contraction
-        model can reuse one buffer instead of allocating every step.  Nodes
+        model can reuse one independent floating-point buffer instead of
+        allocating every step. ``out`` must not alias ionic state. Nodes
         claimed by more than one ionic model are resolved the way the voltage
         is: the last model listed owns them.
+
+        For another ionic model, pass ``calcium_getter`` to the constructor:
+        ``calcium_getter=lambda model: model.calcium_mM * 1000``. The callable
+        returns that model's current nodal calcium in micromolar. This adapter
+        leaves the model's equations and state unchanged. Unclaimed nodes
+        have zero calcium.
         """
         if out is None:
             out = torch.empty(self.n_nodes, device=self.device, dtype=self.dtype)
+        elif (out.shape != (self.n_nodes,) or not out.dtype.is_floating_point
+              or out.device != torch.empty(0, device=self.device).device):
+            raise ValueError("calcium output must be floating point with shape (n_nodes,) on the solver device")
+        getter = getattr(self, "calcium_getter", None)
+        sources = []
         for im in self.ionic_models:
-            name = type(im).__name__
-            if name not in self.CALCIUM_MODELS:
-                raise Exception(
-                    f"{name} carries no cytosolic calcium, so it cannot drive a "
-                    f"contraction model; use one of {', '.join(self.CALCIUM_MODELS)}")
-            attribute, factor = self.CALCIUM_MODELS[name]
-            out[im.node_indices] = getattr(im, attribute).to(dtype=out.dtype) * factor
+            if getter is None:
+                name = type(im).__name__
+                if name not in self.CALCIUM_MODELS:
+                    raise ValueError(
+                        f"No calcium reader for {name}; supply calcium_getter(model) "
+                        "returning cytosolic calcium in micromolar")
+                attribute, factor = self.CALCIUM_MODELS[name]
+                values = getattr(im, attribute)
+            else:
+                values = getter(im)
+                factor = 1.0
+            if not torch.is_tensor(values) or values.shape != im.node_indices.shape:
+                raise ValueError("calcium_getter must return a tensor with one value per model node")
+            if (out.numel() and values.numel()
+                    and out.untyped_storage().data_ptr() == values.untyped_storage().data_ptr()):
+                raise ValueError("calcium output must not alias an ionic calcium state")
+            sources.append((im.node_indices, values, factor))
+        out.zero_()
+        for indices, values, factor in sources:
+            out[indices] = values.to(device=out.device, dtype=out.dtype) * factor
         return out
 
     def save_state(self, vm, time=None):
@@ -777,7 +809,8 @@ class ReactionEikonal(Monodomain):
         and pacing phase carry over; a split run then matches an unbroken one.
 
         ``on_step(t, vm, calcium)`` is called once before the first step with
-        the initial state at t = 0, and again after every completed step with
+        the initial state at t = 0 (or the restored time when resuming), and
+        again after every completed step with
         the time that step reached.  Both tensors are reused between calls, so
         a caller that keeps them must clone.  This is how a contraction model
         is driven; nothing about it belongs in this solver.
@@ -831,11 +864,13 @@ class ReactionEikonal(Monodomain):
             ca_buffer = torch.empty(self.n_nodes, device=self.device, dtype=self.dtype)
             on_step(t, u, self.calcium(out=ca_buffer))
         for n in range(1, self.nt + 1):
-            # The step is evaluated at the time it starts from, matching the
-            # simulation time openCARP hands its trigger current; t advances
-            # afterwards so the frame saved below is labelled by its end time.
+            # The step is evaluated at the time it starts from, as the
+            # trigger current of the reference simulations sees it. Derive both
+            # endpoints from the step index: repeated addition drifts enough
+            # over many beats to miss a mechanics or pacing boundary.
+            t = start_time + (n - 1) * self.dt
             u, n_iter, ionic_time, electric_time = self.step(u, t, a_tol, r_tol, max_iter, verbose)
-            t += self.dt
+            t = start_time + n * self.dt
             # The shared solver only reports how many iterations it took, and it
             # stops counting once it converges, so reaching the cap means the
             # tolerance was never met.

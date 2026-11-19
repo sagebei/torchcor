@@ -1,31 +1,17 @@
-"""Reference elements for :mod:`torchcor.mechanics`.
+"""Reference elements for :mod:`torchcor.mechanics`: shape functions and quadrature.
 
-Shape functions and integration rules -- the mathematics *inside* a single
-element, independent of any mesh, material or solver.
-
-Two families are provided, and they share one interface, so the assembly and
-the mesh never test which one they hold:
-
-* **Tensor-product Lagrange** of arbitrary order ``p`` on :math:`[-1, 1]^d`
-  (:class:`LagrangeHex`, :class:`LagrangeQuad`).  Node ordering is
-  lexicographic, matching :mod:`torchcor.mechanics.mesh`::
+* Tensor-product Lagrange of order ``p`` on :math:`[-1, 1]^d`
+  (:class:`LagrangeHex`, :class:`LagrangeQuad`), lexicographic node order::
 
       hex  (l, m, n) -> (l * (p + 1) + m) * (p + 1) + n
       quad (a, b)    -> a * (p + 1) + b
 
-  Separability is what makes the basis cheap: ``N_{lmn}(xi) = L_l L_m L_n``, so
-  a 3D basis is three 1D evaluations and an outer product, batched over all
-  quadrature points at once.
-
-* **Simplex Lagrange** of order 1 or 2 (:class:`LagrangeTet`,
-  :class:`LagrangeTri`), which is what stored unstructured meshes contain.
-  Node ordering is the vertices, then the edge midpoints in :attr:`EDGES`
-  order -- lexicographic in each edge's two vertices, which is not the order
-  Gmsh writes; :mod:`torchcor.mechanics.mesh` gives the permutation.
+* Simplex Lagrange of order 1 or 2 (:class:`LagrangeTet`, :class:`LagrangeTri`):
+  vertices, then edge midpoints in :attr:`EDGES` order (lexicographic in each
+  edge's vertices; not Gmsh's order, see :mod:`torchcor.mechanics.mesh`).
 
 Every class exposes ``points``/``weights`` (its rule), ``N``/``dN`` (the basis
-there), and a static ``basis(order, xi)``/``n_nodes(order)`` for use away from
-the quadrature points, e.g. when locating a probe.
+there) and static ``basis(order, xi)``/``n_nodes(order)``.
 """
 
 from __future__ import annotations
@@ -50,18 +36,9 @@ def gauss_legendre_1d(n: int, dtype: torch.dtype, device: torch.device
 
 def lagrange_basis_1d(order: int, xi: torch.Tensor
                       ) -> Tuple[torch.Tensor, torch.Tensor]:
-    """Lagrange basis of degree ``order`` on equispaced nodes of ``[-1, 1]``.
+    """Lagrange basis of degree ``p`` on equispaced nodes of ``[-1, 1]``.
 
-    Parameters
-    ----------
-    order:
-        Polynomial degree ``p``; the basis has ``p + 1`` functions.
-    xi:
-        ``(...,)`` evaluation points.
-
-    Returns
-    -------
-    ``(N, dN)`` each of shape ``(..., p + 1)``.
+    Returns ``(N, dN)`` at points ``xi`` ``(...,)``, each ``(..., p + 1)``.
     """
     p = int(order)
     dtype, device = xi.dtype, xi.device
@@ -95,12 +72,7 @@ def lagrange_basis_1d(order: int, xi: torch.Tensor
 
 def _supplied(rule, dim: int, dtype: torch.dtype, device: torch.device
               ) -> Tuple[torch.Tensor, torch.Tensor]:
-    """Validate a caller-supplied ``(points, weights)`` rule.
-
-    Reproducing another implementation's integration exactly needs its actual
-    points and weights, not a matching count: two rules of the same degree are
-    generally different rules.
-    """
+    """Validate a caller-supplied ``(points, weights)`` rule."""
     points, weights = (torch.as_tensor(a, dtype=dtype, device=device) for a in rule)
     if points.ndim != 2 or points.shape[1] != dim or weights.shape != points.shape[:1]:
         raise ValueError(f"a rule for this element needs (n, {dim}) points and "
@@ -154,34 +126,23 @@ class _TensorProduct(_Element):
 
     @classmethod
     def volume_quadrature(cls, order: int) -> int:
-        """Gauss points per axis for the volume terms of an order-``p`` cell.
+        """Gauss points per axis for volume terms on a curved order-``p`` cell.
 
-        An ``n``-point Gauss rule is exact to degree ``2n - 1``.  This is the
-        curved isoparametric requirement -- it includes the pressure mass
-        matrix, so Q2 needs four points per axis rather than the three an
-        affine cell would.
+        Covers the pressure mass matrix, so Q2 takes four points, not three.
         """
         return max(int(order) + 1, (5*int(order) - 1)//2)
 
     @classmethod
     def surface_quadrature(cls, order: int) -> int:
-        """Gauss points per axis for a surface term of an order-``p`` face.
-
-        A follower pressure integrand is cubic in the surface shape functions
-        -- the deformed position against two surface tangents -- so it reaches
-        degree ``3p - 1``, not the ``p + 1`` an affine term would.
-        """
+        """Gauss points per axis for a follower-pressure term (degree ``3p - 1``)."""
         return max(int(order) + 1, (3*int(order) + 1)//2)
 
     @classmethod
     def mass_quadrature(cls, order: int) -> int:
         """Gauss points per axis for the consistent mass matrix.
 
-        Two shape functions against the reference-map determinant reaches
-        degree ``5p - 1`` per direction on a curved Qp cell, which the volume
-        rule -- chosen for the nonlinear terms -- does not cover.  The mass
-        matrix is constant and built once, so it takes its own rule rather
-        than raising the cost of every Newton iteration.
+        Degree ``5p - 1`` per axis on a curved Qp cell, beyond the volume rule;
+        the mass matrix is built once, so it gets its own rule.
         """
         return max(cls.volume_quadrature(order), -(-5*int(order)//2))
 
@@ -203,26 +164,19 @@ class _TensorProduct(_Element):
 
 
 class LagrangeHex(_TensorProduct):
-    """Tensor-product Lagrange hexahedron.
+    """Tensor-product Lagrange hexahedron, nodes ``(l * (p + 1) + m) * (p + 1) + n``.
 
-    Node ordering matches :mod:`torchcor.mechanics.mesh`:
-    ``(l, m, n) -> (l * (p + 1) + m) * (p + 1) + n``.
-
-    Attributes
-    ----------
-    points:  ``(n_qp, 3)`` reference quadrature points.
-    weights: ``(n_qp,)`` quadrature weights.
-    N:       ``(n_qp, n_en)`` shape functions.
-    dN:      ``(n_qp, n_en, 3)`` reference gradients.
+    Attributes: ``points`` ``(n_qp, 3)``, ``weights`` ``(n_qp,)``, ``N``
+    ``(n_qp, n_en)`` and reference gradients ``dN`` ``(n_qp, n_en, 3)``.
     """
 
     DIM = 3
 
 
 class LagrangeQuad(_TensorProduct):
-    """Tensor-product Lagrange quadrilateral, used for surface terms.
+    """Tensor-product Lagrange quadrilateral for surface terms.
 
-    Node ordering ``(a, b) -> a * (p + 1) + b`` with ``a`` along ``xi_1``.
+    Node ``(a, b) -> a * (p + 1) + b``, with ``a`` along ``xi_1``.
     """
 
     DIM = 2
@@ -230,14 +184,7 @@ class LagrangeQuad(_TensorProduct):
 
 def _collapsed_rule(n: int, dim: int, dtype: torch.dtype, device: torch.device
                     ) -> Tuple[torch.Tensor, torch.Tensor]:
-    """Gauss rule on the reference simplex, by the Duffy transformation.
-
-    Mapping the cube onto the simplex collapses one face to a point, and the
-    Jacobian of that collapse is a polynomial, so a tensor-product Gauss rule
-    on the cube integrates polynomials on the simplex exactly.  It costs more
-    points than a bespoke symmetric rule but is generated for any order and is
-    checkable against exact monomial integrals, which is what the tests do.
-    """
+    """Gauss rule on the reference simplex by the Duffy (collapsed-cube) map, any order."""
     x, w = gauss_legendre_1d(n, dtype, device)
     x, w = 0.5*(x + 1.0), 0.5*w                                # onto [0, 1]
     if dim == 2:
@@ -254,11 +201,8 @@ def _collapsed_rule(n: int, dim: int, dtype: torch.dtype, device: torch.device
 class _Simplex(_Element):
     """Lagrange basis of degree one or two on a reference simplex.
 
-    Nodes are the vertices, then the edge midpoints in :attr:`EDGES` order,
-    which is lexicographic in each edge's two vertices.
-    The basis is written in the barycentric coordinates
-    ``lambda = (1 - sum(xi), xi)``, whose gradients are constant, so the
-    quadratic basis costs one product per node.
+    Nodes are the vertices, then the edge midpoints in :attr:`EDGES` order.
+    The basis uses barycentric coordinates ``lambda = (1 - sum(xi), xi)``.
     """
 
     EDGES: Tuple[Tuple[int, int], ...] = ()
@@ -286,35 +230,20 @@ class _Simplex(_Element):
     def volume_quadrature(cls, order: int) -> int:
         """Gauss points per axis for the volume terms of an order-``p`` cell.
 
-        The collapsed rule loses two orders to the Duffy Jacobian, so it is
-        exact to degree ``2n - 3`` rather than the ``2n - 1`` of the cube --
-        which is why the tensor-product count cannot simply be reused: at
-        ``p = 1`` it gives degree one against a degree-two mass integrand.
-        The target here is ``2p + 1``: the mass matrix of an affine cell is
-        degree ``2p``, with one order over for a linear weight.  Genuinely
-        curved simplices need more, and take it through ``quadrature_order``.
+        The collapsed rule is exact to degree ``2n - 3`` (not ``2n - 1``); this
+        targets ``2p + 1``, an affine-cell mass matrix times a linear weight.
+        Curved simplices need more, via ``quadrature_order``.
         """
         return (2*int(order) + 5)//2
 
     @classmethod
     def surface_quadrature(cls, order: int) -> int:
-        """Gauss points per axis for a surface term of an order-``p`` face.
-
-        Degree ``3p - 1``, as for the cube, but reached three orders later:
-        ``2n - 3 >= 3p - 1``.  On the flat facets a stored linear mesh actually
-        has, the integrand is only degree ``p`` and any of these is exact; the
-        margin is for a genuinely curved quadratic face.
-        """
+        """Gauss points per axis for a surface term: ``2n - 3 >= 3p - 1``."""
         return max(int(order) + 1, (3*int(order) + 3)//2)
 
     @classmethod
     def mass_quadrature(cls, order: int) -> int:
-        """Gauss points per axis for the consistent mass matrix.
-
-        Total degree ``5p - 3`` on a curved Pp cell, against the ``2n - 3`` the
-        collapsed rule reaches.  Built once, so it takes its own rule; on the
-        affine cells a stored mesh has, this agrees with the volume rule.
-        """
+        """Gauss points per axis for the consistent mass matrix (degree ``5p - 3``)."""
         return max(cls.volume_quadrature(order), -(-5*int(order)//2))
 
     @classmethod

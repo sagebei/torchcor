@@ -14,10 +14,8 @@ Units, which are the reference implementation's: calcium micromolar, stretch
 dimensionless, stretch rate and rate constants per millisecond, time
 milliseconds, tension kilopascal.
 
-Cross-checked term by term against openCARP's ``Stress_Land17.model`` at
-revision 7111f6a8ddfc710cd96ce6caff12f89b3f3b6579.  Every parameter and every
-rate agrees with Appendix B of the paper.  One equation does not -- see
-``length_dependence`` -- and that difference is exposed rather than hidden.
+The rate equations and length dependence follow the published model and
+the parameter sets in Appendix B.
 """
 
 import torch
@@ -33,6 +31,10 @@ class LandParameters:
 
     ``LandParameters.skinned()`` gives the skinned-myocyte column instead; the
     two differ only in the five values Appendix B lists twice.
+
+    A constant is a number, or a tensor of one value per node for tissue whose
+    regions differ -- the reference tension of the left and right ventricles,
+    say.  Every equation is elementwise, so the two mix freely.
     """
 
     def __init__(self, **overrides):
@@ -58,7 +60,7 @@ class LandParameters:
         for name, value in overrides.items():
             if not hasattr(self, name):
                 raise Exception(f"unknown Land parameter {name!r}")
-            setattr(self, name, float(value))
+            setattr(self, name, value if isinstance(value, torch.Tensor) else float(value))
 
     @classmethod
     def skinned(cls, **overrides):
@@ -97,35 +99,35 @@ class LandParameters:
                 / (1.0 - self.r_s - (1.0 - self.r_s) * self.r_w))
 
 
-class Land2017:
+class LandModel:
     """Active tension over ``n`` nodes.
 
-    ``length_dependence`` selects the tension scaling h(lambda) of eq. 32:
-
-    ``"land2017"`` (default) is the paper,
+    The tension scaling h(lambda) follows the paper:
     ``h = max(0, 1 + beta_0 (lam_m + min(lam_m, 0.87) - 1.87))`` with
     ``lam_m = min(lambda, 1.2)`` (eqs. 30-31), which gives h(1) = 1 exactly so
     that tension equals T_ref at maximal calcium, as the paper requires.
 
-    ``"opencarp"`` reproduces ``Stress_Land17.model``, which multiplies by
-    ``max(lam_m, 0.87)`` instead.  Its own h is computed but left unused, and
-    is written with ``max`` where the paper has ``min``.  The two agree at
-    lambda = 1 and diverge either side of it -- at lambda = 1.1 the paper gives
-    1.23 against openCARP's 1.10, at lambda = 0.9, 0.77 against 0.90.  Use it
-    only to reproduce openCARP.
+    ``integrator="forward_euler"`` preserves the default discretization.
+    ``"rush_larsen"`` integrates each affine state equation with the other
+    states held at their old values. Both schemes update all states together.
+
+    ``velocity=False`` drops the stretch-rate input of the distortion
+    equations (51-52), so tension depends on length but not on shortening
+    velocity, the model's isometric response at every instant.  The active
+    stiffness then loses its distortion term with it.
     """
 
     def __init__(self, n, device=None, dtype=torch.float64, parameters=None,
-                 length_dependence="land2017"):
-        if length_dependence not in ("land2017", "opencarp"):
-            raise Exception(f"length_dependence must be 'land2017' or "
-                            f"'opencarp', got {length_dependence!r}")
+                 integrator="forward_euler", velocity=True):
+        if integrator not in ("forward_euler", "rush_larsen"):
+            raise ValueError("integrator must be 'forward_euler' or 'rush_larsen'")
         self.n = int(n)
-        self.device = device
         self.dtype = dtype
         self.p = parameters if parameters is not None else LandParameters()
-        self.length_dependence = length_dependence
+        self.integrator = integrator
+        self.velocity = bool(velocity)
         self.state = torch.zeros((N_STATES, self.n), device=device, dtype=dtype)
+        self.device = self.state.device        # resolved: "cuda" -> cuda:0
 
     # ----- readable views on the stacked state ----- #
     @property
@@ -179,8 +181,9 @@ class Land2017:
             TRPN = r / (1 + r),   r = ([Ca]/ca50(lambda)) ** n_TRPN,
 
         after which the blocked, pre- and post-powerstroke fractions satisfy a
-        linear system whose solution is a single expression in the unblocked
-        fraction U.
+        linear system whose solution is a single expression in the blocked
+        fraction B.  It is written per B, not per unblocked fraction U, because
+        at zero calcium B/U overflows float32 and the result became inf * 0.
 
         This replaces integrating to equilibrium, which was not merely slower:
         the blocked-state rate is ``k_b * min(100, TRPN ** (-n_Tm/2)) * U`` and
@@ -196,16 +199,20 @@ class Land2017:
         r = (ca / ca50).clamp_min(0.0) ** p.n_TRPN
         trpn = r / (1.0 + r)
 
+        # Eq. 48 at rest, with the same rate cap as _rates:
+        #     k_b min(100, TRPN^(-n_Tm/2)) U = k_u TRPN^(n_Tm/2) B.
         half = p.n_Tm / 2.0
         trpn_safe = trpn.clamp_min(1e-30)
-        unblock = torch.clamp(trpn_safe ** (-half), max=100.0)
-        beta = p.k_b * unblock / (p.k_u * trpn_safe ** half)      # B = beta * U
+        block = p.k_b * torch.clamp(trpn_safe ** (-half), max=100.0)
+        unblock = p.k_u * trpn_safe ** half
+        g = unblock / block                                       # U = g * B
         a = p.k_uw / (p.k_wu + p.k_ws)                            # W = a * U
         b = p.k_ws * a / p.k_su                                   # S = b * U
-        u = 1.0 / (1.0 + beta + a + b)
+        blocked = 1.0 / (1.0 + (1.0 + a + b) * g)                 # B + U + W + S = 1
+        u = g * blocked
 
-        self.state = torch.stack([b * u, a * u, trpn, beta * u,
-                                  torch.zeros_like(u), torch.zeros_like(u)])
+        zero = torch.zeros_like(u)
+        self.state = torch.stack([b * u, a * u, trpn, blocked, zero, zero])
         return self
 
     def settle(self, calcium, stretch=1.0, dt=0.01, tol=1e-12, max_steps=2_000_000):
@@ -230,15 +237,26 @@ class Land2017:
 
     # ----- the model ----- #
     def _broadcast(self, value):
-        return torch.as_tensor(value, device=self.device, dtype=self.dtype
-                               ).expand(self.n).clone() \
-            if not torch.is_tensor(value) or value.ndim == 0 else value
+        """``value`` as one entry per node, on the model's device and dtype.
+
+        A scalar or a single value is repeated over the nodes; anything else
+        must already have exactly ``n`` entries.
+        """
+        value = torch.as_tensor(value, device=self.device, dtype=self.dtype)
+        if value.numel() == 1:
+            return value.reshape(()).expand(self.n).clone()  # autodiff rejects expanded views
+        if value.shape != (self.n,):
+            raise Exception(f"expected a scalar or {self.n} values, got shape "
+                            f"{tuple(value.shape)}")
+        return value
 
     def _rates(self, state, ca, lam, dlam_dt):
         """Time derivatives of the six states (paper eqs. 47-52)."""
         p = self.p
         s, w, trpn, blocked = state[XS], state[XW], state[TRPN], state[TMBLOCKED]
         zs, zw = state[ZETAS], state[ZETAW]
+        if not self.velocity:
+            dlam_dt = torch.zeros_like(dlam_dt)
 
         lam_m = torch.clamp(lam, max=1.2)
         # Calcium sensitivity shifts with length (eq. 29).
@@ -267,14 +285,45 @@ class Land2017:
         return torch.stack([d_s, d_w, d_trpn, d_blocked, d_zs, d_zw])
 
     def _advance(self, state, ca, lam, dlam_dt, dt):
-        """One forward-Euler step, the reference's integrator (``.method(fe)``)."""
-        return state + dt * self._rates(state, ca, lam, dlam_dt)
+        """Advance with forward Euler or a scalar affine Rush-Larsen step.
+
+        Each state equation is affine
+        in its own state when the other five states and inputs are frozen.
+        Rush-Larsen integrates that scalar affine equation exactly, preserving
+        the simultaneous update of all six old states.
+        """
+        rates = self._rates(state, ca, lam, dlam_dt)
+        if self.integrator == "forward_euler":
+            return state + dt * rates
+        x = dt * self._state_slopes(state, ca, lam)
+        small = x.abs() < 1e-7
+        denominator = torch.where(small, torch.ones_like(x), x)
+        factor = torch.where(small, 1.0 + x / 2.0 + x * x / 6.0,
+                             torch.expm1(x) / denominator)
+        return state + dt * rates * factor
+
+    def _state_slopes(self, state, ca, lam):
+        """Partial derivative of each rate with respect to its own old state."""
+        p = self.p
+        trpn = state[TRPN].clamp_min(1e-30)
+        zs, zw = state[ZETAS], state[ZETAW]
+        gamma_su = p.gamma_s * torch.maximum(zs.clamp_min(0.0),
+                                             (-zs - 1.0).clamp_min(0.0))
+        gamma_wu = p.gamma_w * zw.abs()
+        ca50 = p.ca50 + p.beta_1 * (lam.clamp_max(1.2) - 1.0)
+        binding = (ca / ca50).clamp_min(0.0) ** p.n_TRPN
+        half = p.n_Tm / 2.0
+        blocked = (p.k_b * torch.clamp(trpn ** (-half), max=100.0)
+                   + p.k_u * trpn ** half)
+        return torch.stack([-p.k_su - gamma_su,
+                            -p.k_uw - p.k_wu - p.k_ws - gamma_wu,
+                            -p.k_TRPN * (1.0 + binding), -blocked,
+                            -p.c_s * torch.ones_like(zs),
+                            -p.c_w * torch.ones_like(zw)])
 
     def _overlap(self, lam):
         """h(lambda), the length dependence of maximal tension (eq. 32)."""
         lam_m = torch.clamp(lam, max=1.2)
-        if self.length_dependence == "opencarp":
-            return torch.clamp(lam_m, min=0.87)
         h = 1.0 + self.p.beta_0 * (lam_m + torch.clamp(lam_m, max=0.87) - 1.87)
         return h.clamp_min(0.0)                                    # eqs. 30-31
 
@@ -286,12 +335,9 @@ class Land2017:
         ``beta_0`` between 0.87 and 1.2, and zero outside -- above 1.2 because
         ``lam_m`` stops moving, below the clamp because ``h`` is held at zero.
         """
-        if self.length_dependence == "opencarp":
-            return torch.where((lam > 0.87) & (lam < 1.2),
-                               torch.ones_like(lam), torch.zeros_like(lam))
         lam_m = torch.clamp(lam, max=1.2)
-        slope = torch.where(lam_m < 0.87, 2.0 * self.p.beta_0,
-                            torch.full_like(lam, self.p.beta_0))
+        beta_0 = torch.zeros_like(lam) + self.p.beta_0          # a number or one per node
+        slope = torch.where(lam_m < 0.87, 2.0 * beta_0, beta_0)
         slope = torch.where(lam < 1.2, slope, torch.zeros_like(lam))
         return torch.where(self._overlap(lam) > 0.0, slope, torch.zeros_like(lam))
 
@@ -319,6 +365,8 @@ class Land2017:
         lam = self._broadcast(stretch)
         scale = self.p.T_ref / self.p.r_s
         distortion = self._overlap(lam) * scale * self.p.A * (state[XS] + state[XW])
+        if not self.velocity:
+            distortion = torch.zeros_like(distortion)
         explicit = self._overlap_derivative(lam) * scale * (
             state[XS] * (state[ZETAS] + 1.0) + state[XW] * state[ZETAW])
         return distortion + explicit
@@ -332,23 +380,19 @@ class Land2017:
 
             dTa/dt = grad_r g . r_dot  +  dg/dlambda . lambda_dot.
 
-        Both gradients are difference quotients here, so the check stays
-        independent of the analytic ``h'`` that :meth:`active_stiffness` uses.
+        Forward-mode autodiff of :meth:`tension` gives both parts exactly and
+        in any dtype -- difference quotients lost most of their digits in
+        float32 -- and stays independent of the hand-derived ``h'`` that
+        :meth:`active_stiffness` uses.
         """
         state = self.state if state is None else state
-        ca = self._broadcast(calcium)
         lam = self._broadcast(stretch)
         rate = self._broadcast(dlam_dt)
-        rates = self._rates(state, ca, lam, rate)
-        step = 1e-7
-        gradient = torch.zeros_like(state)
-        for i in range(N_STATES):
-            bumped = state.clone(); bumped[i] = bumped[i] + step
-            lowered = state.clone(); lowered[i] = lowered[i] - step
-            gradient[i] = (self.tension(lam, bumped) - self.tension(lam, lowered))/(2*step)
-        explicit = (self.tension(lam + step, state)
-                    - self.tension(lam - step, state))/(2.0*step)
-        return (gradient * rates).sum(dim=0) + explicit * rate
+        r_dot = self._rates(state, self._broadcast(calcium), lam, rate)
+        # Directional derivative of tension along (r_dot, lambda_dot).
+        _, ta_dot = torch.func.jvp(lambda r, l: self.tension(l, r),
+                                   (state, lam), (r_dot, rate))
+        return ta_dot
 
     def tension(self, stretch=1.0, state=None):
         """Active tension in kPa (eq. 53), without advancing anything."""
@@ -364,16 +408,14 @@ class Land2017:
         Mechanics iterates within a time step, so tension has to be evaluable
         repeatedly at trial stretches without the model advancing each time.
         """
-        state = self._advance(self.state, self._broadcast(calcium),
-                              self._broadcast(stretch),
-                              self._broadcast(dlam_dt), dt)
-        return self.tension(stretch, state=state)
+        advanced = self._advance(self.state, self._broadcast(calcium),
+                                 self._broadcast(stretch), self._broadcast(dlam_dt), dt)
+        return self.tension(stretch, advanced)
 
     def step(self, calcium, stretch, dlam_dt, dt):
         """Advance one step and return the tension of the new state."""
         self.state = self._advance(self.state, self._broadcast(calcium),
-                                   self._broadcast(stretch),
-                                   self._broadcast(dlam_dt), dt)
+                                   self._broadcast(stretch), self._broadcast(dlam_dt), dt)
         return self.tension(stretch)
 
     # ----- checkpointing, for a mechanics step that has to be retried ----- #

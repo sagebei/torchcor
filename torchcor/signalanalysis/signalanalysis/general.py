@@ -45,7 +45,7 @@ class Signal:
     twave_end : end
         Times calculated for the end of the T-wave
     data_source : str
-        Source for the data, if known e.g. Staff III database, CARP simulation, etc.
+        Source for the data, if known e.g. Staff III database, simulation, etc.
     comments : str
         Any further details known about the data, e.g. sex, age, etc.
 
