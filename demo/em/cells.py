@@ -68,10 +68,11 @@ def ionic_model(region, device):
         assign(cell, region["cell"], rename=COURTEMANCHE)
         rename, section = COURTEMANCHE, region["states"]["JB_COURTEMANCHE"]
         cell.Nai = section["Na_i"]  # existing constant, before lookup tables
-    states = {f"{rename.get(n, n)}_init": v for n, v in section.items()
-              if hasattr(cell, f"{rename.get(n, n)}_init")}
-    states["V_init"] = region["states"][""]["Vm"]
-    assign(cell, states)
+    values = dict(cell.state_values)                  # the pre-paced state, where it has one
+    values.update({rename.get(n, n): v for n, v in section.items()
+                   if rename.get(n, n) in cell.state_variables})
+    values["V"] = region["states"][""]["Vm"]
+    cell.state_values = values
     return cell
 
 

@@ -198,6 +198,17 @@ class TenTusscherPanfilov:
                 fullgraph=True,
                 options={"triton.cudagraphs": False},
             )
+        # the initial membrane voltage and state variables, in the units the model
+        # integrates them in: initialize() starts every cell from these values
+        self.state_values = {"V": self.V_init, "CaSR": self.CaSR_init, "CaSS": self.CaSS_init,
+                             "Cai": self.Cai_init * 1e3, "D": self.d_init, "F": self.F_init,
+                             "F2": self.F2_init, "FCaSS": self.FCaSS_init, "GCaL": self.GCaL_init,
+                             "GKr": self.GKr_init, "GKs": self.GKs_init, "Gto": self.Gto_init,
+                             "H": self.H_init, "J": self.J_init, "Ki": self.Ki_init,
+                             "M": self.M_init, "Nai": self.Nai_init, "R": self.R_init,
+                             "R_": self.R__init, "S": self.S_init, "Xr1": self.Xr1_init,
+                             "Xr2": self.Xr2_init, "Xs": self.Xs_init}
+        self.state_variables = list(self.state_values.keys())[1:]     # all but V
 
 
     def interpolate(self, X, table, mn: float, mx: float, res: float, step: float, mx_idx: int):
@@ -331,34 +342,37 @@ class TenTusscherPanfilov:
 
         self.VEk_tab = VEk_tab
 
+    def calcium(self):
+        """Cytosolic calcium now (uM), for a contraction model."""
+        return self.Cai
+
     def initialize(self, n_nodes: int):
         self.construct_tables()
         
-        V = torch.full((n_nodes,), self.V_init, device=self.device, dtype=self.dtype)
+        V = torch.full((n_nodes,), self.state_values["V"], device=self.device, dtype=self.dtype)
     
-        self.GCaL = torch.full((n_nodes,), self.GCaL_init, device=self.device, dtype=self.dtype)
-        self.GKr = torch.full((n_nodes,), self.GKr_init, device=self.device, dtype=self.dtype)
-        self.GKs = torch.full((n_nodes,), self.GKs_init, device=self.device, dtype=self.dtype)
-        self.Gto = torch.full((n_nodes,), self.Gto_init, device=self.device, dtype=self.dtype)
-        self.CaSR = torch.full((n_nodes,), self.CaSR_init, device=self.device, dtype=self.dtype)
-        self.CaSS = torch.full((n_nodes,), self.CaSS_init, device=self.device, dtype=self.dtype)
-        self.Cai = torch.full((n_nodes,), self.Cai_init, device=self.device, dtype=self.dtype)
-        self.Cai = self.Cai * 1e3
-        self.F = torch.full((n_nodes,), self.F_init, device=self.device, dtype=self.dtype)
-        self.F2 = torch.full((n_nodes,), self.F2_init, device=self.device, dtype=self.dtype)
-        self.FCaSS = torch.full((n_nodes,), self.FCaSS_init, device=self.device, dtype=self.dtype)
-        self.H = torch.full((n_nodes,), self.H_init, device=self.device, dtype=self.dtype)
-        self.J = torch.full((n_nodes,), self.J_init, device=self.device, dtype=self.dtype)
-        self.Ki = torch.full((n_nodes,), self.Ki_init, device=self.device, dtype=self.dtype)
-        self.M = torch.full((n_nodes,), self.M_init, device=self.device, dtype=self.dtype)
-        self.Nai = torch.full((n_nodes,), self.Nai_init, device=self.device, dtype=self.dtype)
-        self.R = torch.full((n_nodes,), self.R_init, device=self.device, dtype=self.dtype)
-        self.R_ = torch.full((n_nodes,), self.R__init, device=self.device, dtype=self.dtype)
-        self.S = torch.full((n_nodes,), self.S_init, device=self.device, dtype=self.dtype)
-        self.Xr1 = torch.full((n_nodes,), self.Xr1_init, device=self.device, dtype=self.dtype)
-        self.Xr2 = torch.full((n_nodes,), self.Xr2_init, device=self.device, dtype=self.dtype)
-        self.Xs = torch.full((n_nodes,), self.Xs_init, device=self.device, dtype=self.dtype)
-        self.D = torch.full((n_nodes,), self.d_init, device=self.device, dtype=self.dtype)   # (1./(1.+(torch.exp((((-8.+self.D_CaL_off)-(V))/7.5)))))
+        self.GCaL = torch.full((n_nodes,), self.state_values["GCaL"], device=self.device, dtype=self.dtype)
+        self.GKr = torch.full((n_nodes,), self.state_values["GKr"], device=self.device, dtype=self.dtype)
+        self.GKs = torch.full((n_nodes,), self.state_values["GKs"], device=self.device, dtype=self.dtype)
+        self.Gto = torch.full((n_nodes,), self.state_values["Gto"], device=self.device, dtype=self.dtype)
+        self.CaSR = torch.full((n_nodes,), self.state_values["CaSR"], device=self.device, dtype=self.dtype)
+        self.CaSS = torch.full((n_nodes,), self.state_values["CaSS"], device=self.device, dtype=self.dtype)
+        self.Cai = torch.full((n_nodes,), self.state_values["Cai"], device=self.device, dtype=self.dtype)
+        self.F = torch.full((n_nodes,), self.state_values["F"], device=self.device, dtype=self.dtype)
+        self.F2 = torch.full((n_nodes,), self.state_values["F2"], device=self.device, dtype=self.dtype)
+        self.FCaSS = torch.full((n_nodes,), self.state_values["FCaSS"], device=self.device, dtype=self.dtype)
+        self.H = torch.full((n_nodes,), self.state_values["H"], device=self.device, dtype=self.dtype)
+        self.J = torch.full((n_nodes,), self.state_values["J"], device=self.device, dtype=self.dtype)
+        self.Ki = torch.full((n_nodes,), self.state_values["Ki"], device=self.device, dtype=self.dtype)
+        self.M = torch.full((n_nodes,), self.state_values["M"], device=self.device, dtype=self.dtype)
+        self.Nai = torch.full((n_nodes,), self.state_values["Nai"], device=self.device, dtype=self.dtype)
+        self.R = torch.full((n_nodes,), self.state_values["R"], device=self.device, dtype=self.dtype)
+        self.R_ = torch.full((n_nodes,), self.state_values["R_"], device=self.device, dtype=self.dtype)
+        self.S = torch.full((n_nodes,), self.state_values["S"], device=self.device, dtype=self.dtype)
+        self.Xr1 = torch.full((n_nodes,), self.state_values["Xr1"], device=self.device, dtype=self.dtype)
+        self.Xr2 = torch.full((n_nodes,), self.state_values["Xr2"], device=self.device, dtype=self.dtype)
+        self.Xs = torch.full((n_nodes,), self.state_values["Xs"], device=self.device, dtype=self.dtype)
+        self.D = torch.full((n_nodes,), self.state_values["D"], device=self.device, dtype=self.dtype)   # (1./(1.+(torch.exp((((-8.+self.D_CaL_off)-(V))/7.5)))))
 
         return V
 

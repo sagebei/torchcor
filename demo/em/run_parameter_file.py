@@ -1,6 +1,6 @@
 """Reproduce one HCM3 electromechanics run: five beats of the four-chamber heart.
 
-    python em.py --case N [--device cuda:0] [--ms 4165]
+    python run_parameter_file.py --case N [--device cuda:0] [--ms 4165]
 
 Every case-specific input is read from the combination's parameter file
 data/HCM3/HCM3_cycle/cycle_<N>/parameters.par, its pre-paced cell states and

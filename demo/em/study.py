@@ -148,7 +148,7 @@ def case_inputs(case):
                             tend=num("tend"))
     # The stretch rate reaches Land once the Newton schedule takes two
     # iterations per step (mech_lambda_upd 2), from circulation beat
-    # newton_num_init_beats[0] on: see em.py.
+    # newton_num_init_beats[0] on: see run_parameter_file.py.
     clock.land_rate_on = clock.sa_t0 + int(par["newton_num_init_beats[0]"]) * clock.cycle
     stimuli = {}
     for i in range(int(par["num_stim"])):

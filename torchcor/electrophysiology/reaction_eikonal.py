@@ -588,23 +588,6 @@ class ReactionEikonal(Monodomain):
                 fields["v_th"], fields["t_foot"])
 
     # ----- coupling to contraction ----- #
-    #: Ionic models whose ``Cai`` this reader understands.  Each was checked
-    #: against the resting and peak calcium its publication reports: all six
-    #: hold micromolar between calls, though they reach that by different
-    #: internal scalings, so the list is explicit rather than assumed.
-    #: ``model name -> (attribute, factor to micromolar)``.  Most models update
-    #: ``Cai`` in place and it is current.  ToRORdDynCl is the exception: it forms
-    #: ``Cai`` from the *previous* ``Cai_mM`` and publishes both, so reading
-    #: ``Cai`` returns the calcium of one step ago.  Its live state is
-    #: ``Cai_mM`` in millimolar, so that is what is read -- an adapter here,
-    #: leaving the ionic equations alone.
-    CALCIUM_MODELS = {"TenTusscherPanfilov": ("Cai", 1.0),
-                      "ToRORd": ("Cai", 1.0),
-                      "ToRORdDynCl": ("Cai_mM", 1.0e3),
-                      "TWorld": ("Cai", 1.0),
-                      "OHaraRudy": ("Cai", 1.0),
-                      "CourtemancheRamirezNattel": ("Cai", 1.0)}
-
     def calcium(self, out=None):
         """Cytosolic calcium in micromolar, per node, on the device.
 
@@ -614,11 +597,12 @@ class ReactionEikonal(Monodomain):
         claimed by more than one ionic model are resolved the way the voltage
         is: the last model listed owns them.
 
-        For another ionic model, pass ``calcium_getter`` to the constructor:
-        ``calcium_getter=lambda model: model.calcium_mM * 1000``. The callable
-        returns that model's current nodal calcium in micromolar. This adapter
-        leaves the model's equations and state unchanged. Unclaimed nodes
-        have zero calcium.
+        Each ionic model reports its own calcium through its ``calcium()``
+        method.  For a model without one, or another calcium convention, pass
+        ``calcium_getter`` to the constructor, e.g.
+        ``calcium_getter=lambda model: model.calcium_mM * 1000``: it returns
+        that model's current nodal calcium in micromolar, and the model's
+        equations and state are unchanged.  Unclaimed nodes have zero calcium.
         """
         if out is None:
             out = torch.empty(self.n_nodes, device=self.device, dtype=self.dtype)
@@ -628,43 +612,36 @@ class ReactionEikonal(Monodomain):
         getter = getattr(self, "calcium_getter", None)
         sources = []
         for im in self.ionic_models:
-            if getter is None:
-                name = type(im).__name__
-                if name not in self.CALCIUM_MODELS:
-                    raise ValueError(
-                        f"No calcium reader for {name}; supply calcium_getter(model) "
-                        "returning cytosolic calcium in micromolar")
-                attribute, factor = self.CALCIUM_MODELS[name]
-                values = getattr(im, attribute)
-            else:
+            if getter is not None:
                 values = getter(im)
-                factor = 1.0
+            elif hasattr(im, "calcium"):
+                values = im.calcium()
+            else:
+                raise ValueError(
+                    f"{type(im).__name__} has no calcium(); supply calcium_getter(model) "
+                    "returning cytosolic calcium in micromolar")
             if not torch.is_tensor(values) or values.shape != im.node_indices.shape:
-                raise ValueError("calcium_getter must return a tensor with one value per model node")
+                raise ValueError("calcium must be a tensor with one value per model node")
             if (out.numel() and values.numel()
                     and out.untyped_storage().data_ptr() == values.untyped_storage().data_ptr()):
                 raise ValueError("calcium output must not alias an ionic calcium state")
-            sources.append((im.node_indices, values, factor))
+            sources.append((im.node_indices, values))
         out.zero_()
-        for indices, values, factor in sources:
-            out[indices] = values.to(device=out.device, dtype=out.dtype) * factor
+        for indices, values in sources:
+            out[indices] = values.to(device=out.device, dtype=out.dtype)
         return out
 
     def save_state(self, vm, time=None):
-        """The complete state of a run: voltage and every ionic state variable.
+        """The complete state of a run: the voltage and every ionic model's state
+        variables (its ``state_variables``), one value per node.
 
-        Enough to continue a simulation exactly where it stopped, which is what
-        pre-pacing to steady state needs -- the calcium transient of the first
-        beat from default initial conditions is not the one a contraction model
-        should be driven with.
+        Enough to start a run from a prepared state or to continue one exactly
+        where it stopped.
         """
         state = {"vm": vm.clone(), "time": float(self.T if time is None else time),
                  "ionic": []}
         for im in self.ionic_models:
-            n = im.node_indices.numel()
-            state["ionic"].append({name: value.clone()
-                                   for name, value in vars(im).items()
-                                   if torch.is_tensor(value) and value.shape == (n,)})
+            state["ionic"].append({name: getattr(im, name).clone() for name in im.state_variables})
         return state
 
     def load_state(self, state):

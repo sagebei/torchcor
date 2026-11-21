@@ -53,6 +53,10 @@ class AlievPanfilov:
                 fullgraph=True,
                 options={"triton.cudagraphs": False},
             )
+        # the initial membrane voltage and state variables, in the units the model
+        # integrates them in: initialize() starts every cell from these values
+        self.state_values = {"V": self.vm_rest, "Vrec": 0.0}
+        self.state_variables = list(self.state_values.keys())[1:]     # all but V
 
     # ----------------------------------------------------
     # Initialisation
@@ -62,8 +66,9 @@ class AlievPanfilov:
         Vm initialised to Vm_rest (U=0)
         Recovery variable V initialised to 0
         """
-        Vm0 = torch.full((n_nodes,), self.vm_rest, device=self.device, dtype=self.dtype)
-        self.Vrec = torch.zeros(n_nodes, device=self.device, dtype=self.dtype)
+        Vm0 = torch.full((n_nodes,), self.state_values["V"], device=self.device, dtype=self.dtype)
+        self.Vrec = torch.full((n_nodes,), self.state_values["Vrec"], device=self.device,
+                               dtype=self.dtype)
         return Vm0
 
     # ----------------------------------------------------

@@ -9,8 +9,8 @@ scanned volume, the reference's stopping rule.
 
     python unload.py [N] [device]          (default 800, cuda:0)
 
-em.py runs this itself when a case has no unloaded geometry yet.  Writes, under
-study.RESULTS, unload/<N>/: loaded.vtk, unloaded.vtk (with the
+run_parameter_file.py runs this itself when a case has no unloaded geometry
+yet.  Writes, under study.RESULTS, unload/<N>/: loaded.vtk, unloaded.vtk (with the
 displacement, the re-inflation error and the distance to the reference
 unloaded geometry), the unloaded mesh as .pts/.elem/.lon, and comparison.json.
 """

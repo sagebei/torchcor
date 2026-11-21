@@ -82,6 +82,10 @@ class BuenoOrovio:
                 fullgraph=True,
                 options={"triton.cudagraphs": False},
             )
+        # the initial membrane voltage and state variables, in the units the model
+        # integrates them in: initialize() starts every cell from these values
+        self.state_values = {"V": self.V_init, "s": self.s_init, "v": self.v_init, "w": self.w_init}
+        self.state_variables = list(self.state_values.keys())[1:]     # all but V
 
 
     def interpolate(self, X, table, mn: float, mx: float, res: float, step: float, mx_idx: int):
@@ -100,11 +104,11 @@ class BuenoOrovio:
     def initialize(self, n_nodes: int):
         self.construct_tables()
         
-        V = torch.full((n_nodes,), self.V_init, device=self.device, dtype=self.dtype)
+        V = torch.full((n_nodes,), self.state_values["V"], device=self.device, dtype=self.dtype)
 
-        self.s = torch.full((n_nodes,), self.s_init, device=self.device, dtype=self.dtype)
-        self.v = torch.full((n_nodes,), self.v_init, device=self.device, dtype=self.dtype)
-        self.w = torch.full((n_nodes,), self.w_init, device=self.device, dtype=self.dtype)
+        self.s = torch.full((n_nodes,), self.state_values["s"], device=self.device, dtype=self.dtype)
+        self.v = torch.full((n_nodes,), self.state_values["v"], device=self.device, dtype=self.dtype)
+        self.w = torch.full((n_nodes,), self.state_values["w"], device=self.device, dtype=self.dtype)
 
         return V
 

@@ -35,6 +35,10 @@ class ModifiedMS2v:
                 fullgraph=True,
                 options={"triton.cudagraphs": False},
             )
+        # the initial membrane voltage and state variables, in the units the model
+        # integrates them in: initialize() starts every cell from these values
+        self.state_values = {"V": self.vmin, "H": 1.0}
+        self.state_variables = list(self.state_values.keys())[1:]     # all but V
 
         
 
@@ -45,8 +49,8 @@ class ModifiedMS2v:
         return self.DV * dU
 
     def initialize(self, n_nodes: int) -> torch.Tensor:
-        self.H = torch.full(size=(n_nodes,), fill_value=1.0, device=self.device, dtype=self.dtype)
-        u = torch.full(size=(n_nodes,), fill_value=self.vmin, device=self.device, dtype=self.dtype)
+        self.H = torch.full(size=(n_nodes,), fill_value=self.state_values["H"], device=self.device, dtype=self.dtype)
+        u = torch.full(size=(n_nodes,), fill_value=self.state_values["V"], device=self.device, dtype=self.dtype)
         return u
 
     def differentiate(self, U: torch.Tensor) -> torch.Tensor:

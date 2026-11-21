@@ -213,6 +213,16 @@ class CourtemancheRamirezNattel:
                 fullgraph=True,
                 options={"triton.cudagraphs": False},
             )
+        # the initial membrane voltage and state variables, in the units the model
+        # integrates them in: initialize() starts every cell from these values
+        self.state_values = {"V": self.V_init, "Ca_rel": self.Ca_rel_init, "Ca_up": self.Ca_up_init,
+                             "Cai": self.Cai_init, "Ki": self.Ki_init, "d": self.d_init,
+                             "f": self.f_init, "f_Ca": self.f_Ca_init, "h": self.h_init,
+                             "j": self.j_init, "m": self.m_init, "oa": self.oa_init,
+                             "oi": self.oi_init, "u": self.u_init, "ua": self.ua_init,
+                             "ui": self.ui_init, "v": self.v_init, "w": self.w_init,
+                             "xr": self.xr_init, "xs": self.xs_init}
+        self.state_variables = list(self.state_values.keys())[1:]     # all but V
 
 
     def interpolate(self, X, table, mn: float, mx: float, res: float, step: float, mx_idx: int):
@@ -342,30 +352,34 @@ class CourtemancheRamirezNattel:
 
         self.fn_tab = fn_tab
 
+    def calcium(self):
+        """Cytosolic calcium now (uM), for a contraction model."""
+        return self.Cai
+
     def initialize(self, n_nodes: int):
         self.construct_tables()
         
-        V = torch.full((n_nodes,), self.V_init, device=self.device, dtype=self.dtype)
+        V = torch.full((n_nodes,), self.state_values["V"], device=self.device, dtype=self.dtype)
 
-        self.Ca_rel = torch.full((n_nodes,), self.Ca_rel_init, device=self.device, dtype=self.dtype)
-        self.Ca_up = torch.full((n_nodes,), self.Ca_up_init, device=self.device, dtype=self.dtype)
-        self.Cai = torch.full((n_nodes,), self.Cai_init, device=self.device, dtype=self.dtype)
-        self.Ki = torch.full((n_nodes,), self.Ki_init, device=self.device, dtype=self.dtype)
-        self.d = torch.full((n_nodes,), self.d_init, device=self.device, dtype=self.dtype)
-        self.f = torch.full((n_nodes,), self.f_init, device=self.device, dtype=self.dtype)
-        self.f_Ca = torch.full((n_nodes,), self.f_Ca_init, device=self.device, dtype=self.dtype)
-        self.h = torch.full((n_nodes,), self.h_init, device=self.device, dtype=self.dtype)
-        self.j = torch.full((n_nodes,), self.j_init, device=self.device, dtype=self.dtype)
-        self.m = torch.full((n_nodes,), self.m_init, device=self.device, dtype=self.dtype)
-        self.oa = torch.full((n_nodes,), self.oa_init, device=self.device, dtype=self.dtype)
-        self.oi = torch.full((n_nodes,), self.oi_init, device=self.device, dtype=self.dtype)
-        self.u = torch.full((n_nodes,), self.u_init, device=self.device, dtype=self.dtype)
-        self.ua = torch.full((n_nodes,), self.ua_init, device=self.device, dtype=self.dtype)
-        self.ui = torch.full((n_nodes,), self.ui_init, device=self.device, dtype=self.dtype)
-        self.v = torch.full((n_nodes,), self.v_init, device=self.device, dtype=self.dtype)
-        self.w = torch.full((n_nodes,), self.w_init, device=self.device, dtype=self.dtype)
-        self.xr = torch.full((n_nodes,), self.xr_init, device=self.device, dtype=self.dtype)
-        self.xs = torch.full((n_nodes,), self.xs_init, device=self.device, dtype=self.dtype)
+        self.Ca_rel = torch.full((n_nodes,), self.state_values["Ca_rel"], device=self.device, dtype=self.dtype)
+        self.Ca_up = torch.full((n_nodes,), self.state_values["Ca_up"], device=self.device, dtype=self.dtype)
+        self.Cai = torch.full((n_nodes,), self.state_values["Cai"], device=self.device, dtype=self.dtype)
+        self.Ki = torch.full((n_nodes,), self.state_values["Ki"], device=self.device, dtype=self.dtype)
+        self.d = torch.full((n_nodes,), self.state_values["d"], device=self.device, dtype=self.dtype)
+        self.f = torch.full((n_nodes,), self.state_values["f"], device=self.device, dtype=self.dtype)
+        self.f_Ca = torch.full((n_nodes,), self.state_values["f_Ca"], device=self.device, dtype=self.dtype)
+        self.h = torch.full((n_nodes,), self.state_values["h"], device=self.device, dtype=self.dtype)
+        self.j = torch.full((n_nodes,), self.state_values["j"], device=self.device, dtype=self.dtype)
+        self.m = torch.full((n_nodes,), self.state_values["m"], device=self.device, dtype=self.dtype)
+        self.oa = torch.full((n_nodes,), self.state_values["oa"], device=self.device, dtype=self.dtype)
+        self.oi = torch.full((n_nodes,), self.state_values["oi"], device=self.device, dtype=self.dtype)
+        self.u = torch.full((n_nodes,), self.state_values["u"], device=self.device, dtype=self.dtype)
+        self.ua = torch.full((n_nodes,), self.state_values["ua"], device=self.device, dtype=self.dtype)
+        self.ui = torch.full((n_nodes,), self.state_values["ui"], device=self.device, dtype=self.dtype)
+        self.v = torch.full((n_nodes,), self.state_values["v"], device=self.device, dtype=self.dtype)
+        self.w = torch.full((n_nodes,), self.state_values["w"], device=self.device, dtype=self.dtype)
+        self.xr = torch.full((n_nodes,), self.state_values["xr"], device=self.device, dtype=self.dtype)
+        self.xs = torch.full((n_nodes,), self.state_values["xs"], device=self.device, dtype=self.dtype)
 
         return V
 

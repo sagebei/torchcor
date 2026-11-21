@@ -401,6 +401,62 @@ class TWorld:
                 fullgraph=True,
                 options={"triton.cudagraphs": False},
             )
+        # the initial membrane voltage and state variables, in the units the model
+        # integrates them in: initialize() starts every cell from these values
+        self.state_values = {"V": self.V_init, "C0": self.C0_init, "C1": self.C1_init,
+                             "C2": self.C2_init, "Cai": self.Cai_init * 1e3, "Cli": self.Cli_init,
+                             "I": self.I_init, "Ki": self.Ki_init, "Nai": self.Nai_init,
+                             "O": self.O_init, "buffers_CaM": self.buffers_CaM_init,
+                             "buffers_Csqn": self.buffers_Csqn_init,
+                             "buffers_Myosin_ca": self.buffers_Myosin_ca_init,
+                             "buffers_Myosin_mg": self.buffers_Myosin_mg_init,
+                             "buffers_NaBj": self.buffers_NaBj_init,
+                             "buffers_NaBsl": self.buffers_NaBsl_init,
+                             "buffers_SLHj": self.buffers_SLHj_init,
+                             "buffers_SLHsl": self.buffers_SLHsl_init,
+                             "buffers_SLLj": self.buffers_SLLj_init,
+                             "buffers_SLLsl": self.buffers_SLLsl_init,
+                             "buffers_SRB": self.buffers_SRB_init,
+                             "buffers_TnCHc": self.buffers_TnCHc_init,
+                             "buffers_TnCHm": self.buffers_TnCHm_init,
+                             "buffers_TnClow": self.buffers_TnClow_init, "caj": self.caj_init,
+                             "camk_f_ICaL": self.camk_f_ICaL_init,
+                             "camk_f_PLB": self.camk_f_PLB_init, "camk_f_RyR": self.camk_f_RyR_init,
+                             "camk_trap": self.camk_trap_init,
+                             "casig_serca_trap": self.casig_serca_trap_init, "casl": self.casl_init,
+                             "casr": self.casr_init,
+                             "contraction_Ca_TRPN": self.contraction_Ca_TRPN_init,
+                             "contraction_TmBlocked": self.contraction_TmBlocked_init,
+                             "contraction_XS": self.contraction_XS_init,
+                             "contraction_XW": self.contraction_XW_init,
+                             "contraction_ZETAS": self.contraction_ZETAS_init,
+                             "contraction_ZETAW": self.contraction_ZETAW_init, "d": self.d_init,
+                             "d_P": self.d_P_init, "fBPf": self.fBPf_init,
+                             "fcaBPf": self.fcaBPf_init, "fcaf": self.fcaf_init,
+                             "fcaf_P": self.fcaf_P_init, "fcafp": self.fcafp_init,
+                             "fcas": self.fcas_init, "fcas_P": self.fcas_P_init, "ff": self.ff_init,
+                             "ff_P": self.ff_P_init, "ffp": self.ffp_init, "fs": self.fs_init,
+                             "fs_P": self.fs_P_init, "h": self.h_init, "hL": self.hL_init,
+                             "hLp": self.hLp_init, "h_P": self.h_P_init, "hp": self.hp_init,
+                             "hp_P": self.hp_P_init,
+                             "ical_pureCDI_junc": self.ical_pureCDI_junc_init,
+                             "ical_pureCDI_sl": self.ical_pureCDI_sl_init, "j": self.j_init,
+                             "j_P": self.j_P_init, "jca": self.jca_init, "jp": self.jp_init,
+                             "jp_P": self.jp_P_init, "jrel_icaldep_act": self.jrel_icaldep_act_init,
+                             "jrel_icaldep_f1": self.jrel_icaldep_f1_init,
+                             "jrel_icaldep_f2": self.jrel_icaldep_f2_init, "m": self.m_init,
+                             "mL": self.mL_init, "m_P": self.m_P_init, "naj": self.naj_init,
+                             "nasl": self.nasl_init, "nca": self.nca_init, "nca_i": self.nca_i_init,
+                             "ryr_CaRI": self.ryr_CaRI_init, "ryr_CaRI_p": self.ryr_CaRI_p_init,
+                             "ryr_I": self.ryr_I_init, "ryr_I_p": self.ryr_I_p_init,
+                             "ryr_O": self.ryr_O_init, "ryr_O_p": self.ryr_O_p_init,
+                             "ryr_R": self.ryr_R_init, "ryr_R_p": self.ryr_R_p_init,
+                             "xs_junc": self.xs_junc_init, "xs_sl": self.xs_sl_init,
+                             "xtof": self.xtof_init, "xtof_p": self.xtof_p_init,
+                             "xtos": self.xtos_init, "xtos_p": self.xtos_p_init,
+                             "ytof": self.ytof_init, "ytof_p": self.ytof_p_init,
+                             "ytos": self.ytos_init, "ytos_p": self.ytos_p_init}
+        self.state_variables = list(self.state_values.keys())[1:]     # all but V
 
 
     def interpolate(self, X, table, mn: float, mx: float, res: float, step: float, mx_idx: int):
@@ -416,104 +472,107 @@ class TWorld:
         # TWorld declares no lookup tables, every rate is evaluated on the fly
         pass
 
+    def calcium(self):
+        """Cytosolic calcium now (uM), for a contraction model."""
+        return self.Cai
+
     def initialize(self, n_nodes: int):
         self.construct_tables()
         
-        V = torch.full((n_nodes,), self.V_init, device=self.device, dtype=self.dtype)
+        V = torch.full((n_nodes,), self.state_values["V"], device=self.device, dtype=self.dtype)
 
-        self.C0 = torch.full((n_nodes,), self.C0_init, device=self.device, dtype=self.dtype)
-        self.C1 = torch.full((n_nodes,), self.C1_init, device=self.device, dtype=self.dtype)
-        self.C2 = torch.full((n_nodes,), self.C2_init, device=self.device, dtype=self.dtype)
-        self.Cai = torch.full((n_nodes,), self.Cai_init, device=self.device, dtype=self.dtype)
-        self.Cai = self.Cai * 1e3
-        self.Cli = torch.full((n_nodes,), self.Cli_init, device=self.device, dtype=self.dtype)
-        self.I = torch.full((n_nodes,), self.I_init, device=self.device, dtype=self.dtype)
-        self.Ki = torch.full((n_nodes,), self.Ki_init, device=self.device, dtype=self.dtype)
-        self.Nai = torch.full((n_nodes,), self.Nai_init, device=self.device, dtype=self.dtype)
-        self.O = torch.full((n_nodes,), self.O_init, device=self.device, dtype=self.dtype)
-        self.buffers_CaM = torch.full((n_nodes,), self.buffers_CaM_init, device=self.device, dtype=self.dtype)
-        self.buffers_Csqn = torch.full((n_nodes,), self.buffers_Csqn_init, device=self.device, dtype=self.dtype)
-        self.buffers_Myosin_ca = torch.full((n_nodes,), self.buffers_Myosin_ca_init, device=self.device, dtype=self.dtype)
-        self.buffers_Myosin_mg = torch.full((n_nodes,), self.buffers_Myosin_mg_init, device=self.device, dtype=self.dtype)
-        self.buffers_NaBj = torch.full((n_nodes,), self.buffers_NaBj_init, device=self.device, dtype=self.dtype)
-        self.buffers_NaBsl = torch.full((n_nodes,), self.buffers_NaBsl_init, device=self.device, dtype=self.dtype)
-        self.buffers_SLHj = torch.full((n_nodes,), self.buffers_SLHj_init, device=self.device, dtype=self.dtype)
-        self.buffers_SLHsl = torch.full((n_nodes,), self.buffers_SLHsl_init, device=self.device, dtype=self.dtype)
-        self.buffers_SLLj = torch.full((n_nodes,), self.buffers_SLLj_init, device=self.device, dtype=self.dtype)
-        self.buffers_SLLsl = torch.full((n_nodes,), self.buffers_SLLsl_init, device=self.device, dtype=self.dtype)
-        self.buffers_SRB = torch.full((n_nodes,), self.buffers_SRB_init, device=self.device, dtype=self.dtype)
-        self.buffers_TnCHc = torch.full((n_nodes,), self.buffers_TnCHc_init, device=self.device, dtype=self.dtype)
-        self.buffers_TnCHm = torch.full((n_nodes,), self.buffers_TnCHm_init, device=self.device, dtype=self.dtype)
-        self.buffers_TnClow = torch.full((n_nodes,), self.buffers_TnClow_init, device=self.device, dtype=self.dtype)
-        self.caj = torch.full((n_nodes,), self.caj_init, device=self.device, dtype=self.dtype)
-        self.camk_f_ICaL = torch.full((n_nodes,), self.camk_f_ICaL_init, device=self.device, dtype=self.dtype)
-        self.camk_f_PLB = torch.full((n_nodes,), self.camk_f_PLB_init, device=self.device, dtype=self.dtype)
-        self.camk_f_RyR = torch.full((n_nodes,), self.camk_f_RyR_init, device=self.device, dtype=self.dtype)
-        self.camk_trap = torch.full((n_nodes,), self.camk_trap_init, device=self.device, dtype=self.dtype)
-        self.casig_serca_trap = torch.full((n_nodes,), self.casig_serca_trap_init, device=self.device, dtype=self.dtype)
-        self.casl = torch.full((n_nodes,), self.casl_init, device=self.device, dtype=self.dtype)
-        self.casr = torch.full((n_nodes,), self.casr_init, device=self.device, dtype=self.dtype)
-        self.contraction_Ca_TRPN = torch.full((n_nodes,), self.contraction_Ca_TRPN_init, device=self.device, dtype=self.dtype)
-        self.contraction_TmBlocked = torch.full((n_nodes,), self.contraction_TmBlocked_init, device=self.device, dtype=self.dtype)
-        self.contraction_XS = torch.full((n_nodes,), self.contraction_XS_init, device=self.device, dtype=self.dtype)
-        self.contraction_XW = torch.full((n_nodes,), self.contraction_XW_init, device=self.device, dtype=self.dtype)
-        self.contraction_ZETAS = torch.full((n_nodes,), self.contraction_ZETAS_init, device=self.device, dtype=self.dtype)
-        self.contraction_ZETAW = torch.full((n_nodes,), self.contraction_ZETAW_init, device=self.device, dtype=self.dtype)
-        self.d = torch.full((n_nodes,), self.d_init, device=self.device, dtype=self.dtype)
-        self.d_P = torch.full((n_nodes,), self.d_P_init, device=self.device, dtype=self.dtype)
-        self.fBPf = torch.full((n_nodes,), self.fBPf_init, device=self.device, dtype=self.dtype)
-        self.fcaBPf = torch.full((n_nodes,), self.fcaBPf_init, device=self.device, dtype=self.dtype)
-        self.fcaf = torch.full((n_nodes,), self.fcaf_init, device=self.device, dtype=self.dtype)
-        self.fcaf_P = torch.full((n_nodes,), self.fcaf_P_init, device=self.device, dtype=self.dtype)
-        self.fcafp = torch.full((n_nodes,), self.fcafp_init, device=self.device, dtype=self.dtype)
-        self.fcas = torch.full((n_nodes,), self.fcas_init, device=self.device, dtype=self.dtype)
-        self.fcas_P = torch.full((n_nodes,), self.fcas_P_init, device=self.device, dtype=self.dtype)
-        self.ff = torch.full((n_nodes,), self.ff_init, device=self.device, dtype=self.dtype)
-        self.ff_P = torch.full((n_nodes,), self.ff_P_init, device=self.device, dtype=self.dtype)
-        self.ffp = torch.full((n_nodes,), self.ffp_init, device=self.device, dtype=self.dtype)
-        self.fs = torch.full((n_nodes,), self.fs_init, device=self.device, dtype=self.dtype)
-        self.fs_P = torch.full((n_nodes,), self.fs_P_init, device=self.device, dtype=self.dtype)
-        self.h = torch.full((n_nodes,), self.h_init, device=self.device, dtype=self.dtype)
-        self.hL = torch.full((n_nodes,), self.hL_init, device=self.device, dtype=self.dtype)
-        self.hLp = torch.full((n_nodes,), self.hLp_init, device=self.device, dtype=self.dtype)
-        self.h_P = torch.full((n_nodes,), self.h_P_init, device=self.device, dtype=self.dtype)
-        self.hp = torch.full((n_nodes,), self.hp_init, device=self.device, dtype=self.dtype)
-        self.hp_P = torch.full((n_nodes,), self.hp_P_init, device=self.device, dtype=self.dtype)
-        self.ical_pureCDI_junc = torch.full((n_nodes,), self.ical_pureCDI_junc_init, device=self.device, dtype=self.dtype)
-        self.ical_pureCDI_sl = torch.full((n_nodes,), self.ical_pureCDI_sl_init, device=self.device, dtype=self.dtype)
-        self.j = torch.full((n_nodes,), self.j_init, device=self.device, dtype=self.dtype)
-        self.j_P = torch.full((n_nodes,), self.j_P_init, device=self.device, dtype=self.dtype)
-        self.jca = torch.full((n_nodes,), self.jca_init, device=self.device, dtype=self.dtype)
-        self.jp = torch.full((n_nodes,), self.jp_init, device=self.device, dtype=self.dtype)
-        self.jp_P = torch.full((n_nodes,), self.jp_P_init, device=self.device, dtype=self.dtype)
-        self.jrel_icaldep_act = torch.full((n_nodes,), self.jrel_icaldep_act_init, device=self.device, dtype=self.dtype)
-        self.jrel_icaldep_f1 = torch.full((n_nodes,), self.jrel_icaldep_f1_init, device=self.device, dtype=self.dtype)
-        self.jrel_icaldep_f2 = torch.full((n_nodes,), self.jrel_icaldep_f2_init, device=self.device, dtype=self.dtype)
-        self.m = torch.full((n_nodes,), self.m_init, device=self.device, dtype=self.dtype)
-        self.mL = torch.full((n_nodes,), self.mL_init, device=self.device, dtype=self.dtype)
-        self.m_P = torch.full((n_nodes,), self.m_P_init, device=self.device, dtype=self.dtype)
-        self.naj = torch.full((n_nodes,), self.naj_init, device=self.device, dtype=self.dtype)
-        self.nasl = torch.full((n_nodes,), self.nasl_init, device=self.device, dtype=self.dtype)
-        self.nca = torch.full((n_nodes,), self.nca_init, device=self.device, dtype=self.dtype)
-        self.nca_i = torch.full((n_nodes,), self.nca_i_init, device=self.device, dtype=self.dtype)
-        self.ryr_CaRI = torch.full((n_nodes,), self.ryr_CaRI_init, device=self.device, dtype=self.dtype)
-        self.ryr_CaRI_p = torch.full((n_nodes,), self.ryr_CaRI_p_init, device=self.device, dtype=self.dtype)
-        self.ryr_I = torch.full((n_nodes,), self.ryr_I_init, device=self.device, dtype=self.dtype)
-        self.ryr_I_p = torch.full((n_nodes,), self.ryr_I_p_init, device=self.device, dtype=self.dtype)
-        self.ryr_O = torch.full((n_nodes,), self.ryr_O_init, device=self.device, dtype=self.dtype)
-        self.ryr_O_p = torch.full((n_nodes,), self.ryr_O_p_init, device=self.device, dtype=self.dtype)
-        self.ryr_R = torch.full((n_nodes,), self.ryr_R_init, device=self.device, dtype=self.dtype)
-        self.ryr_R_p = torch.full((n_nodes,), self.ryr_R_p_init, device=self.device, dtype=self.dtype)
-        self.xs_junc = torch.full((n_nodes,), self.xs_junc_init, device=self.device, dtype=self.dtype)
-        self.xs_sl = torch.full((n_nodes,), self.xs_sl_init, device=self.device, dtype=self.dtype)
-        self.xtof = torch.full((n_nodes,), self.xtof_init, device=self.device, dtype=self.dtype)
-        self.xtof_p = torch.full((n_nodes,), self.xtof_p_init, device=self.device, dtype=self.dtype)
-        self.xtos = torch.full((n_nodes,), self.xtos_init, device=self.device, dtype=self.dtype)
-        self.xtos_p = torch.full((n_nodes,), self.xtos_p_init, device=self.device, dtype=self.dtype)
-        self.ytof = torch.full((n_nodes,), self.ytof_init, device=self.device, dtype=self.dtype)
-        self.ytof_p = torch.full((n_nodes,), self.ytof_p_init, device=self.device, dtype=self.dtype)
-        self.ytos = torch.full((n_nodes,), self.ytos_init, device=self.device, dtype=self.dtype)
-        self.ytos_p = torch.full((n_nodes,), self.ytos_p_init, device=self.device, dtype=self.dtype)
+        self.C0 = torch.full((n_nodes,), self.state_values["C0"], device=self.device, dtype=self.dtype)
+        self.C1 = torch.full((n_nodes,), self.state_values["C1"], device=self.device, dtype=self.dtype)
+        self.C2 = torch.full((n_nodes,), self.state_values["C2"], device=self.device, dtype=self.dtype)
+        self.Cai = torch.full((n_nodes,), self.state_values["Cai"], device=self.device, dtype=self.dtype)
+        self.Cli = torch.full((n_nodes,), self.state_values["Cli"], device=self.device, dtype=self.dtype)
+        self.I = torch.full((n_nodes,), self.state_values["I"], device=self.device, dtype=self.dtype)
+        self.Ki = torch.full((n_nodes,), self.state_values["Ki"], device=self.device, dtype=self.dtype)
+        self.Nai = torch.full((n_nodes,), self.state_values["Nai"], device=self.device, dtype=self.dtype)
+        self.O = torch.full((n_nodes,), self.state_values["O"], device=self.device, dtype=self.dtype)
+        self.buffers_CaM = torch.full((n_nodes,), self.state_values["buffers_CaM"], device=self.device, dtype=self.dtype)
+        self.buffers_Csqn = torch.full((n_nodes,), self.state_values["buffers_Csqn"], device=self.device, dtype=self.dtype)
+        self.buffers_Myosin_ca = torch.full((n_nodes,), self.state_values["buffers_Myosin_ca"], device=self.device, dtype=self.dtype)
+        self.buffers_Myosin_mg = torch.full((n_nodes,), self.state_values["buffers_Myosin_mg"], device=self.device, dtype=self.dtype)
+        self.buffers_NaBj = torch.full((n_nodes,), self.state_values["buffers_NaBj"], device=self.device, dtype=self.dtype)
+        self.buffers_NaBsl = torch.full((n_nodes,), self.state_values["buffers_NaBsl"], device=self.device, dtype=self.dtype)
+        self.buffers_SLHj = torch.full((n_nodes,), self.state_values["buffers_SLHj"], device=self.device, dtype=self.dtype)
+        self.buffers_SLHsl = torch.full((n_nodes,), self.state_values["buffers_SLHsl"], device=self.device, dtype=self.dtype)
+        self.buffers_SLLj = torch.full((n_nodes,), self.state_values["buffers_SLLj"], device=self.device, dtype=self.dtype)
+        self.buffers_SLLsl = torch.full((n_nodes,), self.state_values["buffers_SLLsl"], device=self.device, dtype=self.dtype)
+        self.buffers_SRB = torch.full((n_nodes,), self.state_values["buffers_SRB"], device=self.device, dtype=self.dtype)
+        self.buffers_TnCHc = torch.full((n_nodes,), self.state_values["buffers_TnCHc"], device=self.device, dtype=self.dtype)
+        self.buffers_TnCHm = torch.full((n_nodes,), self.state_values["buffers_TnCHm"], device=self.device, dtype=self.dtype)
+        self.buffers_TnClow = torch.full((n_nodes,), self.state_values["buffers_TnClow"], device=self.device, dtype=self.dtype)
+        self.caj = torch.full((n_nodes,), self.state_values["caj"], device=self.device, dtype=self.dtype)
+        self.camk_f_ICaL = torch.full((n_nodes,), self.state_values["camk_f_ICaL"], device=self.device, dtype=self.dtype)
+        self.camk_f_PLB = torch.full((n_nodes,), self.state_values["camk_f_PLB"], device=self.device, dtype=self.dtype)
+        self.camk_f_RyR = torch.full((n_nodes,), self.state_values["camk_f_RyR"], device=self.device, dtype=self.dtype)
+        self.camk_trap = torch.full((n_nodes,), self.state_values["camk_trap"], device=self.device, dtype=self.dtype)
+        self.casig_serca_trap = torch.full((n_nodes,), self.state_values["casig_serca_trap"], device=self.device, dtype=self.dtype)
+        self.casl = torch.full((n_nodes,), self.state_values["casl"], device=self.device, dtype=self.dtype)
+        self.casr = torch.full((n_nodes,), self.state_values["casr"], device=self.device, dtype=self.dtype)
+        self.contraction_Ca_TRPN = torch.full((n_nodes,), self.state_values["contraction_Ca_TRPN"], device=self.device, dtype=self.dtype)
+        self.contraction_TmBlocked = torch.full((n_nodes,), self.state_values["contraction_TmBlocked"], device=self.device, dtype=self.dtype)
+        self.contraction_XS = torch.full((n_nodes,), self.state_values["contraction_XS"], device=self.device, dtype=self.dtype)
+        self.contraction_XW = torch.full((n_nodes,), self.state_values["contraction_XW"], device=self.device, dtype=self.dtype)
+        self.contraction_ZETAS = torch.full((n_nodes,), self.state_values["contraction_ZETAS"], device=self.device, dtype=self.dtype)
+        self.contraction_ZETAW = torch.full((n_nodes,), self.state_values["contraction_ZETAW"], device=self.device, dtype=self.dtype)
+        self.d = torch.full((n_nodes,), self.state_values["d"], device=self.device, dtype=self.dtype)
+        self.d_P = torch.full((n_nodes,), self.state_values["d_P"], device=self.device, dtype=self.dtype)
+        self.fBPf = torch.full((n_nodes,), self.state_values["fBPf"], device=self.device, dtype=self.dtype)
+        self.fcaBPf = torch.full((n_nodes,), self.state_values["fcaBPf"], device=self.device, dtype=self.dtype)
+        self.fcaf = torch.full((n_nodes,), self.state_values["fcaf"], device=self.device, dtype=self.dtype)
+        self.fcaf_P = torch.full((n_nodes,), self.state_values["fcaf_P"], device=self.device, dtype=self.dtype)
+        self.fcafp = torch.full((n_nodes,), self.state_values["fcafp"], device=self.device, dtype=self.dtype)
+        self.fcas = torch.full((n_nodes,), self.state_values["fcas"], device=self.device, dtype=self.dtype)
+        self.fcas_P = torch.full((n_nodes,), self.state_values["fcas_P"], device=self.device, dtype=self.dtype)
+        self.ff = torch.full((n_nodes,), self.state_values["ff"], device=self.device, dtype=self.dtype)
+        self.ff_P = torch.full((n_nodes,), self.state_values["ff_P"], device=self.device, dtype=self.dtype)
+        self.ffp = torch.full((n_nodes,), self.state_values["ffp"], device=self.device, dtype=self.dtype)
+        self.fs = torch.full((n_nodes,), self.state_values["fs"], device=self.device, dtype=self.dtype)
+        self.fs_P = torch.full((n_nodes,), self.state_values["fs_P"], device=self.device, dtype=self.dtype)
+        self.h = torch.full((n_nodes,), self.state_values["h"], device=self.device, dtype=self.dtype)
+        self.hL = torch.full((n_nodes,), self.state_values["hL"], device=self.device, dtype=self.dtype)
+        self.hLp = torch.full((n_nodes,), self.state_values["hLp"], device=self.device, dtype=self.dtype)
+        self.h_P = torch.full((n_nodes,), self.state_values["h_P"], device=self.device, dtype=self.dtype)
+        self.hp = torch.full((n_nodes,), self.state_values["hp"], device=self.device, dtype=self.dtype)
+        self.hp_P = torch.full((n_nodes,), self.state_values["hp_P"], device=self.device, dtype=self.dtype)
+        self.ical_pureCDI_junc = torch.full((n_nodes,), self.state_values["ical_pureCDI_junc"], device=self.device, dtype=self.dtype)
+        self.ical_pureCDI_sl = torch.full((n_nodes,), self.state_values["ical_pureCDI_sl"], device=self.device, dtype=self.dtype)
+        self.j = torch.full((n_nodes,), self.state_values["j"], device=self.device, dtype=self.dtype)
+        self.j_P = torch.full((n_nodes,), self.state_values["j_P"], device=self.device, dtype=self.dtype)
+        self.jca = torch.full((n_nodes,), self.state_values["jca"], device=self.device, dtype=self.dtype)
+        self.jp = torch.full((n_nodes,), self.state_values["jp"], device=self.device, dtype=self.dtype)
+        self.jp_P = torch.full((n_nodes,), self.state_values["jp_P"], device=self.device, dtype=self.dtype)
+        self.jrel_icaldep_act = torch.full((n_nodes,), self.state_values["jrel_icaldep_act"], device=self.device, dtype=self.dtype)
+        self.jrel_icaldep_f1 = torch.full((n_nodes,), self.state_values["jrel_icaldep_f1"], device=self.device, dtype=self.dtype)
+        self.jrel_icaldep_f2 = torch.full((n_nodes,), self.state_values["jrel_icaldep_f2"], device=self.device, dtype=self.dtype)
+        self.m = torch.full((n_nodes,), self.state_values["m"], device=self.device, dtype=self.dtype)
+        self.mL = torch.full((n_nodes,), self.state_values["mL"], device=self.device, dtype=self.dtype)
+        self.m_P = torch.full((n_nodes,), self.state_values["m_P"], device=self.device, dtype=self.dtype)
+        self.naj = torch.full((n_nodes,), self.state_values["naj"], device=self.device, dtype=self.dtype)
+        self.nasl = torch.full((n_nodes,), self.state_values["nasl"], device=self.device, dtype=self.dtype)
+        self.nca = torch.full((n_nodes,), self.state_values["nca"], device=self.device, dtype=self.dtype)
+        self.nca_i = torch.full((n_nodes,), self.state_values["nca_i"], device=self.device, dtype=self.dtype)
+        self.ryr_CaRI = torch.full((n_nodes,), self.state_values["ryr_CaRI"], device=self.device, dtype=self.dtype)
+        self.ryr_CaRI_p = torch.full((n_nodes,), self.state_values["ryr_CaRI_p"], device=self.device, dtype=self.dtype)
+        self.ryr_I = torch.full((n_nodes,), self.state_values["ryr_I"], device=self.device, dtype=self.dtype)
+        self.ryr_I_p = torch.full((n_nodes,), self.state_values["ryr_I_p"], device=self.device, dtype=self.dtype)
+        self.ryr_O = torch.full((n_nodes,), self.state_values["ryr_O"], device=self.device, dtype=self.dtype)
+        self.ryr_O_p = torch.full((n_nodes,), self.state_values["ryr_O_p"], device=self.device, dtype=self.dtype)
+        self.ryr_R = torch.full((n_nodes,), self.state_values["ryr_R"], device=self.device, dtype=self.dtype)
+        self.ryr_R_p = torch.full((n_nodes,), self.state_values["ryr_R_p"], device=self.device, dtype=self.dtype)
+        self.xs_junc = torch.full((n_nodes,), self.state_values["xs_junc"], device=self.device, dtype=self.dtype)
+        self.xs_sl = torch.full((n_nodes,), self.state_values["xs_sl"], device=self.device, dtype=self.dtype)
+        self.xtof = torch.full((n_nodes,), self.state_values["xtof"], device=self.device, dtype=self.dtype)
+        self.xtof_p = torch.full((n_nodes,), self.state_values["xtof_p"], device=self.device, dtype=self.dtype)
+        self.xtos = torch.full((n_nodes,), self.state_values["xtos"], device=self.device, dtype=self.dtype)
+        self.xtos_p = torch.full((n_nodes,), self.state_values["xtos_p"], device=self.device, dtype=self.dtype)
+        self.ytof = torch.full((n_nodes,), self.state_values["ytof"], device=self.device, dtype=self.dtype)
+        self.ytof_p = torch.full((n_nodes,), self.state_values["ytof_p"], device=self.device, dtype=self.dtype)
+        self.ytos = torch.full((n_nodes,), self.state_values["ytos"], device=self.device, dtype=self.dtype)
+        self.ytos_p = torch.full((n_nodes,), self.state_values["ytos_p"], device=self.device, dtype=self.dtype)
 
         return V
 

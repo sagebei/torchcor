@@ -50,7 +50,7 @@ class Recorder:
 
     ``after_mechanics`` and ``after_step`` are the runner's output hooks;
     ``after_step`` also switches on Land's stretch rate at
-    ``inputs.clock.land_rate_on`` (see em.py).
+    ``inputs.clock.land_rate_on`` (see run_parameter_file.py).
     """
 
     def __init__(self, output, inputs, heart, cavity, pressures, circulation, driver, t0):

@@ -36,7 +36,7 @@ Isometric, with a prescribed calcium::
     tension = land.step(calcium, stretch=1.0, dlam_dt=0.0, dt=0.01)
 
 A heart driven by electrophysiology, its cavities coupled to a circulation
-(``demo/em/em.py`` is the complete example)::
+(``demo/em/run_parameter_file.py`` is the complete example)::
 
     from torchcor.electromechanics.coupling import ActiveTensionDriver, HeldStretch
     from torchcor.electromechanics.heart import (CavityMechanics, CavityPressures,

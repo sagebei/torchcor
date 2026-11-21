@@ -365,6 +365,24 @@ class OHaraRudy:
                 fullgraph=True,
                 options={"triton.cudagraphs": False},
             )
+        # the initial membrane voltage and state variables, in the units the model
+        # integrates them in: initialize() starts every cell from these values
+        self.state_values = {"V": self.V_init, "CaMKt": self.CaMKt_init, "Cai": self.Cai_init * 1e3,
+                             "Jrelnp": self.Jrelnp_init, "Jrelp": self.Jrelp_init,
+                             "Ki": self.Ki_init, "Nai": self.Nai_init, "a": self.a_init,
+                             "ap": self.ap_init, "cajsr": self.cajsr_init, "cansr": self.cansr_init,
+                             "cass": self.cass_init, "d": self.d_init, "fcaf": self.fcaf_init,
+                             "fcafp": self.fcafp_init, "fcas": self.fcas_init, "ff": self.ff_init,
+                             "ffp": self.ffp_init, "fs": self.fs_init, "hL": self.hL_init,
+                             "hLp": self.hLp_init, "hTT2": self.hTT2_init, "hf": self.hf_init,
+                             "hs": self.hs_init, "hsp": self.hsp_init, "iF": self.iF_init,
+                             "iFp": self.iFp_init, "iS": self.iS_init, "iSp": self.iSp_init,
+                             "j": self.j_init, "jTT2": self.jTT2_init, "jca": self.jca_init,
+                             "jp": self.jp_init, "kss": self.kss_init, "mL": self.mL_init,
+                             "mORd": self.mORd_init, "mTT2": self.mTT2_init, "nass": self.nass_init,
+                             "nca": self.nca_init, "xk1": self.xk1_init, "xrf": self.xrf_init,
+                             "xrs": self.xrs_init, "xs1": self.xs1_init, "xs2": self.xs2_init}
+        self.state_variables = list(self.state_values.keys())[1:]     # all but V
 
 
     def interpolate(self, X, table, mn: float, mx: float, res: float, step: float, mn_ind: int, mx_ind: int):
@@ -621,55 +639,58 @@ class OHaraRudy:
 
         self.V_tab = V_tab
 
+    def calcium(self):
+        """Cytosolic calcium now (uM), for a contraction model."""
+        return self.Cai
+
     def initialize(self, n_nodes: int):
         self.construct_tables()
         
-        V = torch.full((n_nodes,), self.V_init, device=self.device, dtype=self.dtype)
+        V = torch.full((n_nodes,), self.state_values["V"], device=self.device, dtype=self.dtype)
 
-        self.CaMKt = torch.full((n_nodes,), self.CaMKt_init, device=self.device, dtype=self.dtype)
-        self.Cai = torch.full((n_nodes,), self.Cai_init, device=self.device, dtype=self.dtype)
-        self.Cai = self.Cai * 1e3
-        self.Jrelnp = torch.full((n_nodes,), self.Jrelnp_init, device=self.device, dtype=self.dtype)
-        self.Jrelp = torch.full((n_nodes,), self.Jrelp_init, device=self.device, dtype=self.dtype)
-        self.Ki = torch.full((n_nodes,), self.Ki_init, device=self.device, dtype=self.dtype)
-        self.Nai = torch.full((n_nodes,), self.Nai_init, device=self.device, dtype=self.dtype)
-        self.a = torch.full((n_nodes,), self.a_init, device=self.device, dtype=self.dtype)
-        self.ap = torch.full((n_nodes,), self.ap_init, device=self.device, dtype=self.dtype)
-        self.cajsr = torch.full((n_nodes,), self.cajsr_init, device=self.device, dtype=self.dtype)
-        self.cansr = torch.full((n_nodes,), self.cansr_init, device=self.device, dtype=self.dtype)
-        self.cass = torch.full((n_nodes,), self.cass_init, device=self.device, dtype=self.dtype)
-        self.d = torch.full((n_nodes,), self.d_init, device=self.device, dtype=self.dtype)
-        self.fcaf = torch.full((n_nodes,), self.fcaf_init, device=self.device, dtype=self.dtype)
-        self.fcafp = torch.full((n_nodes,), self.fcafp_init, device=self.device, dtype=self.dtype)
-        self.fcas = torch.full((n_nodes,), self.fcas_init, device=self.device, dtype=self.dtype)
-        self.ff = torch.full((n_nodes,), self.ff_init, device=self.device, dtype=self.dtype)
-        self.ffp = torch.full((n_nodes,), self.ffp_init, device=self.device, dtype=self.dtype)
-        self.fs = torch.full((n_nodes,), self.fs_init, device=self.device, dtype=self.dtype)
-        self.hL = torch.full((n_nodes,), self.hL_init, device=self.device, dtype=self.dtype)
-        self.hLp = torch.full((n_nodes,), self.hLp_init, device=self.device, dtype=self.dtype)
-        self.hTT2 = torch.full((n_nodes,), self.hTT2_init, device=self.device, dtype=self.dtype)
-        self.hf = torch.full((n_nodes,), self.hf_init, device=self.device, dtype=self.dtype)
-        self.hs = torch.full((n_nodes,), self.hs_init, device=self.device, dtype=self.dtype)
-        self.hsp = torch.full((n_nodes,), self.hsp_init, device=self.device, dtype=self.dtype)
-        self.iF = torch.full((n_nodes,), self.iF_init, device=self.device, dtype=self.dtype)
-        self.iFp = torch.full((n_nodes,), self.iFp_init, device=self.device, dtype=self.dtype)
-        self.iS = torch.full((n_nodes,), self.iS_init, device=self.device, dtype=self.dtype)
-        self.iSp = torch.full((n_nodes,), self.iSp_init, device=self.device, dtype=self.dtype)
-        self.j = torch.full((n_nodes,), self.j_init, device=self.device, dtype=self.dtype)
-        self.jTT2 = torch.full((n_nodes,), self.jTT2_init, device=self.device, dtype=self.dtype)
-        self.jca = torch.full((n_nodes,), self.jca_init, device=self.device, dtype=self.dtype)
-        self.jp = torch.full((n_nodes,), self.jp_init, device=self.device, dtype=self.dtype)
-        self.kss = torch.full((n_nodes,), self.kss_init, device=self.device, dtype=self.dtype)
-        self.mL = torch.full((n_nodes,), self.mL_init, device=self.device, dtype=self.dtype)
-        self.mORd = torch.full((n_nodes,), self.mORd_init, device=self.device, dtype=self.dtype)
-        self.mTT2 = torch.full((n_nodes,), self.mTT2_init, device=self.device, dtype=self.dtype)
-        self.nass = torch.full((n_nodes,), self.nass_init, device=self.device, dtype=self.dtype)
-        self.nca = torch.full((n_nodes,), self.nca_init, device=self.device, dtype=self.dtype)
-        self.xk1 = torch.full((n_nodes,), self.xk1_init, device=self.device, dtype=self.dtype)
-        self.xrf = torch.full((n_nodes,), self.xrf_init, device=self.device, dtype=self.dtype)
-        self.xrs = torch.full((n_nodes,), self.xrs_init, device=self.device, dtype=self.dtype)
-        self.xs1 = torch.full((n_nodes,), self.xs1_init, device=self.device, dtype=self.dtype)
-        self.xs2 = torch.full((n_nodes,), self.xs2_init, device=self.device, dtype=self.dtype)
+        self.CaMKt = torch.full((n_nodes,), self.state_values["CaMKt"], device=self.device, dtype=self.dtype)
+        self.Cai = torch.full((n_nodes,), self.state_values["Cai"], device=self.device, dtype=self.dtype)
+        self.Jrelnp = torch.full((n_nodes,), self.state_values["Jrelnp"], device=self.device, dtype=self.dtype)
+        self.Jrelp = torch.full((n_nodes,), self.state_values["Jrelp"], device=self.device, dtype=self.dtype)
+        self.Ki = torch.full((n_nodes,), self.state_values["Ki"], device=self.device, dtype=self.dtype)
+        self.Nai = torch.full((n_nodes,), self.state_values["Nai"], device=self.device, dtype=self.dtype)
+        self.a = torch.full((n_nodes,), self.state_values["a"], device=self.device, dtype=self.dtype)
+        self.ap = torch.full((n_nodes,), self.state_values["ap"], device=self.device, dtype=self.dtype)
+        self.cajsr = torch.full((n_nodes,), self.state_values["cajsr"], device=self.device, dtype=self.dtype)
+        self.cansr = torch.full((n_nodes,), self.state_values["cansr"], device=self.device, dtype=self.dtype)
+        self.cass = torch.full((n_nodes,), self.state_values["cass"], device=self.device, dtype=self.dtype)
+        self.d = torch.full((n_nodes,), self.state_values["d"], device=self.device, dtype=self.dtype)
+        self.fcaf = torch.full((n_nodes,), self.state_values["fcaf"], device=self.device, dtype=self.dtype)
+        self.fcafp = torch.full((n_nodes,), self.state_values["fcafp"], device=self.device, dtype=self.dtype)
+        self.fcas = torch.full((n_nodes,), self.state_values["fcas"], device=self.device, dtype=self.dtype)
+        self.ff = torch.full((n_nodes,), self.state_values["ff"], device=self.device, dtype=self.dtype)
+        self.ffp = torch.full((n_nodes,), self.state_values["ffp"], device=self.device, dtype=self.dtype)
+        self.fs = torch.full((n_nodes,), self.state_values["fs"], device=self.device, dtype=self.dtype)
+        self.hL = torch.full((n_nodes,), self.state_values["hL"], device=self.device, dtype=self.dtype)
+        self.hLp = torch.full((n_nodes,), self.state_values["hLp"], device=self.device, dtype=self.dtype)
+        self.hTT2 = torch.full((n_nodes,), self.state_values["hTT2"], device=self.device, dtype=self.dtype)
+        self.hf = torch.full((n_nodes,), self.state_values["hf"], device=self.device, dtype=self.dtype)
+        self.hs = torch.full((n_nodes,), self.state_values["hs"], device=self.device, dtype=self.dtype)
+        self.hsp = torch.full((n_nodes,), self.state_values["hsp"], device=self.device, dtype=self.dtype)
+        self.iF = torch.full((n_nodes,), self.state_values["iF"], device=self.device, dtype=self.dtype)
+        self.iFp = torch.full((n_nodes,), self.state_values["iFp"], device=self.device, dtype=self.dtype)
+        self.iS = torch.full((n_nodes,), self.state_values["iS"], device=self.device, dtype=self.dtype)
+        self.iSp = torch.full((n_nodes,), self.state_values["iSp"], device=self.device, dtype=self.dtype)
+        self.j = torch.full((n_nodes,), self.state_values["j"], device=self.device, dtype=self.dtype)
+        self.jTT2 = torch.full((n_nodes,), self.state_values["jTT2"], device=self.device, dtype=self.dtype)
+        self.jca = torch.full((n_nodes,), self.state_values["jca"], device=self.device, dtype=self.dtype)
+        self.jp = torch.full((n_nodes,), self.state_values["jp"], device=self.device, dtype=self.dtype)
+        self.kss = torch.full((n_nodes,), self.state_values["kss"], device=self.device, dtype=self.dtype)
+        self.mL = torch.full((n_nodes,), self.state_values["mL"], device=self.device, dtype=self.dtype)
+        self.mORd = torch.full((n_nodes,), self.state_values["mORd"], device=self.device, dtype=self.dtype)
+        self.mTT2 = torch.full((n_nodes,), self.state_values["mTT2"], device=self.device, dtype=self.dtype)
+        self.nass = torch.full((n_nodes,), self.state_values["nass"], device=self.device, dtype=self.dtype)
+        self.nca = torch.full((n_nodes,), self.state_values["nca"], device=self.device, dtype=self.dtype)
+        self.xk1 = torch.full((n_nodes,), self.state_values["xk1"], device=self.device, dtype=self.dtype)
+        self.xrf = torch.full((n_nodes,), self.state_values["xrf"], device=self.device, dtype=self.dtype)
+        self.xrs = torch.full((n_nodes,), self.state_values["xrs"], device=self.device, dtype=self.dtype)
+        self.xs1 = torch.full((n_nodes,), self.state_values["xs1"], device=self.device, dtype=self.dtype)
+        self.xs2 = torch.full((n_nodes,), self.state_values["xs2"], device=self.device, dtype=self.dtype)
 
         return V
 

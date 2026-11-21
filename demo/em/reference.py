@@ -1,6 +1,6 @@
 """The reference run's outputs, read only to compare our results with them.
 
-Nothing here feeds a simulation: unload.py and em.py read their inputs from
+Nothing here feeds a simulation: unload.py and run_parameter_file.py read their inputs from
 study.py, and use these only for the comparisons they print and plot.
 """
 
