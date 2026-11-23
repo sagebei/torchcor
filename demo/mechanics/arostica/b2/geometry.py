@@ -24,7 +24,7 @@ from torchcor.mechanics.mesh import (
 
 #: Where the distributed meshes live, one directory per refinement level.
 #: Section 4.4 asks for both; Table 6 gives their sizes.
-REFERENCE = Path(__file__).with_name("reference")
+REFERENCE = Path.home() / "torchcor_data" / "input" / "mechanics" / "biventricle"
 RESOLUTIONS = ("coarse", "fine")
 #: Its facet markers, from ``cardiac_benchmark``'s ``BiVGeometry``.
 SURFACES = {10: "base", 20: "rv", 30: "lv", 40: "epi"}

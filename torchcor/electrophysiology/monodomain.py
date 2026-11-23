@@ -6,8 +6,6 @@ import os
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
 import torch
 import torchcor as tc
-if torch.cuda.is_available():
-    from pynvml import nvmlInit, nvmlDeviceGetHandleByIndex, nvmlDeviceGetUtilizationRates, nvmlDeviceGetMemoryInfo
 import time
 from torchcor.core import *
 from pathlib import Path
@@ -58,11 +56,6 @@ class Monodomain:
         self.sigma_i = None
         self.sigma_e = None
         self.simga_m = None
-
-        if torch.cuda.is_available():
-            nvmlInit()
-            device_id = torch.cuda.current_device()
-            self.gpu_handle = nvmlDeviceGetHandleByIndex(device_id)
 
         self.mesh_path = None
         self.result_path = None
@@ -205,8 +198,6 @@ class Monodomain:
         total_ionic_time = 0
         total_electric_time = 0
         n_total_iter = 0
-        gpu_utilisation_list = []
-        gpu_memory_list = []
         solution_list = [u_initial]
         for n in range(1, self.nt + 1):
             t += self.dt
@@ -220,14 +211,10 @@ class Monodomain:
             total_ionic_time += ionic_time
             total_electric_time += electric_time
     
-            ### keep track of GPU usage ###
+            ### keep a snapshot ###
             if n % ts_per_frame == 0:
                 solution_list.append(u.clone())
 
-                if torch.cuda.is_available():
-                    gpu_utilisation_list.append(nvmlDeviceGetUtilizationRates(self.gpu_handle).gpu)
-                    gpu_memory_list.append(nvmlDeviceGetMemoryInfo(self.gpu_handle).used / 1e9)
-                
                 if verbose and snapshot_interval != self.T:
                     print(f"t: {round(t, 1)}/{self.T} |", 
                           f"Time elapsed: {round(time.time() - solving_time, 1)} |", 
@@ -237,27 +224,13 @@ class Monodomain:
 
         ### print log info to console ###
         if verbose:
-            if torch.cuda.is_available():
-                total_time = time.time() - solving_time
-                gpu_util = sum(gpu_utilisation_list) / len(gpu_utilisation_list)
-                gpu_mem = sum(gpu_memory_list) / len(gpu_memory_list)
-
-                print(
-                    f"nodes: {self.n_nodes} | "
-                    f"total_time: {total_time:.2f}s | "
-                    f"ionic_time: {total_ionic_time:.2f}s | "
-                    f"electric_time: {total_electric_time:.2f}s | "
-                    f"gpu_util: {gpu_util:.2f}% | "
-                    f"gpu_mem: {gpu_mem:.2f}GB",
-                    flush=True)
-            else:
-                total_time = time.time() - solving_time
-                print(
-                    f"nodes: {self.n_nodes} | "
-                    f"total_time: {total_time:.2f}s | "
-                    f"ionic_time: {total_ionic_time:.2f}s | "
-                    f"electric_time: {total_electric_time:.2f}s",
-                    flush=True)
+            total_time = time.time() - solving_time
+            print(
+                f"nodes: {self.n_nodes} | "
+                f"total_time: {total_time:.2f}s | "
+                f"ionic_time: {total_ionic_time:.2f}s | "
+                f"electric_time: {total_electric_time:.2f}s",
+                flush=True)
 
         Vm = torch.stack(solution_list, dim=0)
         return Vm

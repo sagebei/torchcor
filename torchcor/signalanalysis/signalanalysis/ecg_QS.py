@@ -2,7 +2,6 @@ import ast
 import re
 import numpy as np
 import pandas as pd
-import wfdb
 from typing import List, Union
 import matplotlib.pyplot as plt
 
@@ -136,6 +135,7 @@ class Ecg(general.Signal):
             * sample_rate = 500 if from records500/*/*_hr
             * comments_file = 'ptbxl_database.csv'
         """
+        import wfdb         # optional: needed only to read waveform database files
         data_full = wfdb.rdrecord(filename)
 
         # Reformat the column names according to existing data patterns

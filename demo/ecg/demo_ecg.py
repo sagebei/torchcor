@@ -2,9 +2,9 @@
 12-lead ECG from a publicly available CT-based heart-torso model
 =================================================================
 
-Run demo_download.py first: it downloads the KCL whole-torso model 3
-(Zenodo 10.5281/zenodo.7253863, CC-BY-4.0) and prepares ./data
-(heart mesh, pacing sites, electrodes, apico-basal / transmural fields).
+The data are the KCL whole-torso model 3 (Zenodo 10.5281/zenodo.7253863,
+CC-BY-4.0), prepared in ~/torchcor_data/input/ecg (heart mesh, pacing sites,
+electrodes, apico-basal / transmural fields); demo_download.py makes them.
 
   1. Monodomain EP (ten Tusscher-Panfilov 2006) on the ventricles, with
      transmural and apico-basal heterogeneity of the repolarising currents.
@@ -32,15 +32,15 @@ dtype = tc.float64
 simulation_time = 600                    # ms, one full beat incl. T wave
 dt = 0.01                                # ms
 
-# Data prepared by demo_download.py
-data_dir       = Path(__file__).resolve().parent / "data"
+# Data in ~/torchcor_data/input/ecg, as demo_download.py prepares them
+data_dir       = Path.home() / "torchcor_data" / "input" / "ecg"
 torso_mesh_dir = data_dir / "KCL_torso3"           # full heart-torso mesh
 heart_mesh_dir = data_dir / "heart"                # ventricles, torso node order
 pacing_dir     = data_dir / "pacing"
 electrode_file = data_dir / "electrodes" / "lf_src.vtx"
 result_dir     = Path(__file__).resolve().parent / "results"
 if not (data_dir / "fields.npz").exists():
-    raise SystemExit("Data not found - run demo/ecg/demo_download.py first.")
+    raise SystemExit(f"Data not found in {data_dir} - run demo/ecg/demo_download.py.")
 result_dir.mkdir(exist_ok=True)
 
 # =====================================================================

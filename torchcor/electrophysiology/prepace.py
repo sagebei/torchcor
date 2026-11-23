@@ -23,11 +23,20 @@ membrane voltage, ``V += dt * dV/dt``, with the model's own updates of the rest
 the last cycle, just before the next stimulus.  The default stimulus, 60 mV/ms
 (uA/uF) for 1 ms, is CARPentry's single-cell default; models with a normalised
 voltage (Aliev-Panfilov, Mitchell-Schaeffer, ...) need their own.  A single cell
-is paced fastest on the CPU, and its ``state_values`` carry over to a model of
-the same kind on any device (:meth:`load_state`).
+is paced fastest on the CPU, so it is always paced there, whatever device the
+model was made for: the model (and contraction model) are moved to the CPU for
+the pacing and back after it.  The paced ``state_values`` carry over to the
+model's own device when it is next initialised (:meth:`load_state` likewise).
+
+The ionic model runs in C: its own step is translated and compiled once
+(:class:`~torchcor.electrophysiology.translator.CellProgram`), the same updates
+in the same order, about a hundred times faster than stepping it from Python.
+A contraction model, over the last beats, is advanced from Python beside it.
 """
 
 import torch
+
+from torchcor.electrophysiology.translator import CellProgram
 
 
 class PrePace:
@@ -77,7 +86,33 @@ class PrePace:
         ``LandModel(1, parameters=...)`` -- it is advanced beside the cell at
         stretch 1 over the last ``contraction_beats`` beats and keeps its paced
         state.  Returns ``model``, which now starts every cell from that state.
+
+        The pacing runs on the CPU; both models return to their own device after
+        it, and ``model`` builds its cells there at its next ``initialize``.
         """
+        cpu = torch.device("cpu")
+        devices = (model.device, None if contraction is None else contraction.device)
+        model.device = cpu
+        if contraction is not None:
+            self._move(contraction, cpu)
+        try:
+            return self._pace(model, contraction)
+        finally:
+            model.device = devices[0]
+            if contraction is not None:
+                self._move(contraction, devices[1])
+
+    @staticmethod
+    def _move(contraction, device):
+        """Move a contraction model's state, and any per-node parameters, to ``device``."""
+        contraction.state = contraction.state.to(device)
+        contraction.device = torch.device(device)
+        parameters = getattr(contraction, "p", None)
+        for name, value in (vars(parameters).items() if parameters is not None else ()):
+            if isinstance(value, torch.Tensor):
+                setattr(parameters, name, value.to(device))
+
+    def _pace(self, model, contraction):
         dt = float(model.dt)
         steps = int(round(self.cycle_length / dt))
         pulse = int(round(self.duration / dt))
@@ -87,20 +122,25 @@ class PrePace:
             from torchcor.electromechanics.coupling import ActiveTensionDriver
             contraction.steady_state(self._calcium(model))
             driver = ActiveTensionDriver(contraction, stretch=1.0)
+        calcium = self._calcium if (sample or driver is not None) else None
+        program = CellProgram(model, vm, calcium=calcium)
+        program.load(model, vm)
+        coupled = self.beats - self.contraction_beats if driver is not None else self.beats
         self.history = []
         for beat in range(self.beats):
-            couple = driver is not None and beat >= self.beats - self.contraction_beats
-            peak = torch.zeros_like(vm)
-            for k in range(steps):
-                vm = vm + dt * model.differentiate(vm)
-                if k < pulse:
-                    vm = vm + dt * self.stimulus
-                if couple:
-                    driver((beat * steps + k + 1) * dt, vm, self._calcium(model))
-                if sample and k % sample == 0:
-                    peak = torch.maximum(peak, self._calcium(model))
+            if beat < coupled:                    # the whole beat in C
+                peak, diastolic = program.beat(steps, pulse, self.stimulus, sample)
+            else:                                 # step by step, the contraction model beside
+                peak = 0.0
+                for k in range(steps):
+                    _, diastolic = program.beat(1, int(k < pulse), self.stimulus, 0)
+                    driver((beat * steps + k + 1) * dt, None,
+                           torch.full((1,), diastolic, dtype=contraction.dtype))
+                    if sample and k % sample == 0:
+                        peak = max(peak, diastolic)
             if sample:
-                self.history.append((beat + 1, float(peak), float(self._calcium(model))))
+                self.history.append((beat + 1, peak, diastolic))
+        vm = program.store(model, vm)
         model.state_values = {"V": float(vm), **{name: float(getattr(model, name))
                                                  for name in model.state_variables}}
         return model

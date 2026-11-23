@@ -5,8 +5,8 @@
 A self-contained example. Every parameter is set below, and only the heart's
 mesh is read from disk: nodes, tetrahedra with region tags, fibres and sheets,
 the cavity and support surfaces, the pacing sites and a pericardial stiffness
-map. The values are those of one virtual patient (combination 1267 of the
-HCM3 cohort). The run has four stages:
+map, all in ~/torchcor_data/input/em. The values are those of one virtual
+patient (combination 1267 of the HCM3 cohort). The run has four stages:
 
 1. Unloading: find the stress-free geometry that the start pressures inflate
    back onto the imaged heart (torchcor.mechanics.Unloading).
@@ -40,7 +40,7 @@ import numpy as np
 import pandas as pd
 import torch
 
-from torchcor.circulation import CircAdapt, CircAdaptParameters
+from torchcor.hemodynamics import CircAdapt, CircAdaptParameters
 from torchcor.electromechanics.coupling import (ActiveStressCoupling, ActiveTensionDriver,
                                                 HeldStretch)
 from torchcor.electromechanics.heart import (CavityMechanics, CoupledCavityPressures,
@@ -62,7 +62,7 @@ from torchcor.mechanics.unloading import Unloading
 from torchcor.mechanics.visualisation import VtkSeries
 
 # ===================================================================== the heart
-MESH = Path(os.environ.get("HEART_MESH", "/data/Cristobal/data/HCM3/sims_folder"))
+MESH = Path.home() / "torchcor_data" / "input" / "em"
 NAME = "myocardium_AV_FEC_BB_lvrv"            # NAME.pts/.elem/.lon, coordinates in um
 CHAMBERS = ("lv", "rv", "la", "ra")
 CAVITY = {"lv": "LV_endo", "rv": "RV_endo", "la": "LA_endo", "ra": "RA_endo"}   # .surf files
@@ -290,7 +290,7 @@ def cell_model(model, cell_type, device, ids=None):
     return cell
 
 
-def prepace(out):
+def prepace(out, device):
     """Pace each cell model alone to steady state, with Land beside it at fixed length
     over the last beats, and save it as <model>.pt in ``out``; a saved one is kept.
 
@@ -298,13 +298,12 @@ def prepace(out):
     whose Land parameters differ only in T_ref, which scales tension but no state.
     """
     pacer = PrePace(CYCLE, beats=PREPACE_BEATS, contraction_beats=LAND_BEATS, **PACING)
-    cpu = torch.device("cpu")                         # one cell paces fastest on the CPU
     for _, model, cell_type, land_parameters in REGIONS:
         path = out / f"{model.__name__}.pt"
         if path.exists():
             continue
-        cell = cell_model(model, cell_type, cpu)
-        land = LandModel(1, device=cpu, parameters=LandParameters(**land_parameters),
+        cell = cell_model(model, cell_type, device)
+        land = LandModel(1, device=device, parameters=LandParameters(**land_parameters),
                          integrator="rush_larsen")
         pacer(cell, contraction=land)
         pacer.save_state(path, cell, contraction=land)
@@ -454,7 +453,7 @@ def main():
                                        start, np.eye(4), tol=VOLUME_TOLERANCE)
 
     # 4. Activation, cells, contraction and the beats.
-    prepace(out)
+    prepace(out, device)
     ep, cells, land_states, has_cells = electrophysiology(mesh, tags, fibres, sheets, duration,
                                                           out, device)
     land = contraction(cells, land_states, ep.n_nodes, device, mesh.dtype)

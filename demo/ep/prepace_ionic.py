@@ -38,7 +38,7 @@ pacer.save_state("courtemanche_600ms.pt", im)    # reusable: PrePace.load_state(
 
 # 2. The atrium, paced at the same cycle length, starting from the paced state.
 case_name = "Case_18"
-mesh_dir = Path("/home/bzhou6/Data/atrium/") / case_name
+mesh_dir = Path.home() / "torchcor_data" / "input" / "ep" / "atrium"
 simulator = Monodomain(ionic_models=[im], T=simulation_time, dt=dt, dtype=dtype)
 simulator.load_mesh(path=mesh_dir, unit_conversion=1000)
 simulator.add_conductivity(region_ids=[1, 2, 3, 4, 5, 6], il=0.3, it=0.06, el=None, et=None)

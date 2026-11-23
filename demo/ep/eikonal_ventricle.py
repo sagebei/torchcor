@@ -26,7 +26,7 @@ if "--ms" in sys.argv:
     simulation_time = float(sys.argv[sys.argv.index("--ms") + 1])
 diffusion = "--re-plus" in sys.argv
 
-mesh_dir = Path.home()/"Data/ventricle/Case_1"
+mesh_dir = Path.home() / "torchcor_data" / "input" / "ep" / "ventricle"
 result_path = (Path(__file__).resolve().parent
                / ("biventricle_eikonal_rep" if diffusion else "biventricle_eikonal"))
 

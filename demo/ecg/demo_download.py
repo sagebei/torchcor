@@ -8,17 +8,17 @@ of the five it gives the most typical healthy 12-lead ECG with these settings.
 The mesh is in openCARP format (.pts/.elem/.lon, um) with fibres in the
 ventricles (tag 34 RV wall, 35 LV wall).
 
-Steps (results written to ./data):
+Steps (results written to ~/torchcor_data/input/ecg):
   1. download and unzip KCL_torso3
   2. cut the ventricles out of the torso mesh, keeping the torso node
-     ordering, as LeadField requires                    -> data/heart/
+     ordering, as LeadField requires                    -> ecg/heart/
   3. classify the heart surfaces (LV/RV endocardium, epicardium, base) and
-     compute apico-basal and transmural coordinates     -> data/fields.npz
+     compute apico-basal and transmural coordinates     -> ecg/fields.npz
   4. tag a fast-conducting sub-endocardial layer (tag 36, a stand-in for the
      Purkinje network) in the heart mesh
-  5. four Durrer-type early-activation sites            -> data/pacing/*.vtx
+  5. four Durrer-type early-activation sites            -> ecg/pacing/*.vtx
   6. place the 10 ECG electrodes (V1-V6 + Mason-Likar limb electrodes) on
-     the skin from anatomical landmarks                 -> data/electrodes/lf_src.vtx
+     the skin from anatomical landmarks                 -> ecg/electrodes/lf_src.vtx
 
 Run once from anywhere:  python demo/ecg/demo_download.py
 """
@@ -31,8 +31,7 @@ import numpy as np
 import pandas as pd
 from scipy.spatial import cKDTree
 
-HERE = Path(__file__).resolve().parent
-DATA = HERE / "data"
+DATA = Path.home() / "torchcor_data" / "input" / "ecg"
 TORSO = "KCL_torso3"
 ZENODO = f"https://zenodo.org/records/7253863/files/{TORSO}.zip?download=1"
 

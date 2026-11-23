@@ -14,18 +14,12 @@ dependencies = [
     "matplotlib>=3.8",
     "numpy>=1.26",
     "pygmsh>=7.1",
-    "nvidia-ml-py>=12",
     "pyvista>=0.45",
     "scipy>=1.13",
-
-    # Critical: pandas 3.0 currently breaks wfdb import
     "pandas>=2.2.3,<3",
-
-    # Keep wfdb but do not force newer incompatible pandas
-    "wfdb>=4.3.0,<5",
-
     "seaborn>=0.13",
     "scikit-learn>=1.4",
+    "ninja>=1.11",
 ]
 
 [tool.setuptools]
@@ -33,7 +27,7 @@ packages = [
     "torchcor", 
     "torchcor.core", 
     "torchcor.mechanics",
-    "torchcor.circulation",
+    "torchcor.hemodynamics",
     "torchcor.electromechanics",
     "torchcor.ionic", 
     "torchcor.electrophysiology",

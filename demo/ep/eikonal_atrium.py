@@ -19,7 +19,7 @@ im.tau_open = 105.0
 im.tau_close = 185.0
 
 case_name = "Case_18"
-mesh_dir = Path("/home/bzhou6/Data/atrium/") / case_name
+mesh_dir = Path.home() / "torchcor_data" / "input" / "ep" / "atrium"
 
 # 1. Reaction-Eikonal model.  diffusion=False (R-E-): no diffusion/linear solve --
 #    each cell fires its own AP as the wavefront arrives, so Vm is cheap to make.

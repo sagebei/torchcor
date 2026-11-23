@@ -10,8 +10,7 @@ dtype = tc.float32
 simulation_time = 500
 dt = 0.01
 
-home_dir = Path.home()
-mesh_dir = home_dir / "Data/ventricle/Case_1"
+mesh_dir = Path.home() / "torchcor_data" / "input" / "ep" / "ventricle"
 # Load in the ionic model. Here we use TenTussherPanfilov for the simulation on bi-ventricle
 im = TenTusscherPanfilov(cell_type="ENDO", dt=dt, dtype=dtype)
 # 1. Initialise the Mondomain model

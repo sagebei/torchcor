@@ -8,7 +8,7 @@ Built on :mod:`torchcor.electromechanics.coupling`:
     failed pressure step needs.
 :class:`CavityPressures`
     The cavity pressures at which that heart and a closed-loop circulation
-    (e.g. :class:`~torchcor.circulation.CircAdapt`) agree, each mechanics step.
+    (e.g. :class:`~torchcor.hemodynamics.CircAdapt`) agree, each mechanics step.
 :class:`CoupledCavityPressures`
     The same agreement with the pressures as unknowns of the heart's Newton solve.
 :class:`ElectromechanicsRunner`

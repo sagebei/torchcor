@@ -193,7 +193,7 @@ Fast electrical and contraction dynamics advance between mechanical updates. A S
 | **Active contraction** | [Land](torchcor/electromechanics/land.py), [HMT](torchcor/electromechanics/hmt.py) and [HNS](torchcor/electromechanics/hns.py) models driven by calcium and fibre stretch. |
 | **Tissue coupling** | [Active stress and field transfer](torchcor/electromechanics/coupling.py) between excitation, contraction and mechanics. |
 | **Heart–circulation coupling** | [Cavity mechanics, pressure solvers and time integration](torchcor/electromechanics/heart.py). |
-| **Circulation** | [CircAdapt vascular model](torchcor/circulation/circadapt.py) and a [Korakianitis–Shi-based circulation](torchcor/circulation/korashi.py), driven by four chamber pressures. |
+| **Circulation** | [CircAdapt vascular model](torchcor/hemodynamics/circadapt.py) and a [Korakianitis–Shi-based circulation](torchcor/hemodynamics/korashi.py), driven by four chamber pressures. |
 | **Reference geometry** | [Geometry unloading](torchcor/mechanics/unloading.py) for estimating an unloaded configuration from a pressure-loaded anatomy. |
 
 An anatomical coupled problem requires myocardial geometry, fibre directions, cavity surfaces, mechanical supports, activation settings and circulation parameters.

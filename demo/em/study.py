@@ -13,7 +13,7 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 
-from torchcor.circulation import CHAMBERS as CIRCULATION_CHAMBERS, CircAdaptParameters
+from torchcor.hemodynamics import CHAMBERS as CIRCULATION_CHAMBERS, CircAdaptParameters
 
 ROOT = Path(os.environ.get("CRISTOBAL_ROOT", "/data/Cristobal"))
 DATA = ROOT / "data/HCM3"

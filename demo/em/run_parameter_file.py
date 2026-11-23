@@ -41,7 +41,7 @@ os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 import numpy as np
 import torch
 
-from torchcor.circulation import CircAdapt
+from torchcor.hemodynamics import CircAdapt
 from torchcor.electromechanics.coupling import ActiveTensionDriver, HeldStretch
 from torchcor.electromechanics.heart import (CavityPressures, CoupledCavityPressures,
                                              ElectromechanicsRunner)

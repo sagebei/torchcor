@@ -401,7 +401,7 @@ class MonoventricleMesh(_Ventricle, HexMesh):
 
 
 #: The tetrahedral mesh the participants were given, converted to arrays.
-REFERENCE_MESH = Path(__file__).with_name("reference")/"ellipsoid_0.005.npz"
+REFERENCE_MESH = Path.home() / "torchcor_data" / "input" / "mechanics" / "ellipsoid" / "ellipsoid_0.005.npz"
 #: Its facet markers, from ``cardiac_benchmark_toolkit``'s mesh generator.
 REFERENCE_SURFACES = {1: "endo", 2: "epi", 3: "base"}
 

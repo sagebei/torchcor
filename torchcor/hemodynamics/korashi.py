@@ -6,7 +6,7 @@
 
 The circulation is one ring of ten compartments, four heart chambers and six
 vessels, each draining into the next, as in ModularCirc's
-``KorakianitisMixedModel`` and :mod:`torchcor.circulation.KSModel`:
+``KorakianitisMixedModel`` and :mod:`torchcor.hemodynamics.KSModel`:
 
     lv -ao-> sas -> sat -> svn -> ra -ti-> rv -po-> pas -> pat -> pvn -> la -mi-> lv
 
@@ -41,7 +41,7 @@ is a motion of the heart itself, which a 3D heart resolves.
 
 Units are the paper's: mmHg, mL, s; R in mmHg s/mL, C in mL/mmHg, L in
 mmHg s^2/mL, CQ in mL/(s mmHg^0.5).  The interface matches
-:class:`~torchcor.circulation.CircAdapt`, so either drives
+:class:`~torchcor.hemodynamics.CircAdapt`, so either drives
 :class:`~torchcor.electromechanics.heart.CavityPressures`.
 """
 

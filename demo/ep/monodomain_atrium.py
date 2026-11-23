@@ -15,7 +15,7 @@ dt = 0.01
 im = CourtemancheRamirezNattel(dt, dtype=dtype)
 
 case_name = "Case_18"
-mesh_dir = Path("/home/bzhou6/Data/atrium/") / case_name
+mesh_dir = Path.home() / "torchcor_data" / "input" / "ep" / "atrium"
 
 # 1. Initialise the Mondomain model
 simulator = Monodomain(ionic_models=[im], T=simulation_time, dt=dt, dtype=dtype)
