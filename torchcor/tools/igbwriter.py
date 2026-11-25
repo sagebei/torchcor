@@ -4,8 +4,10 @@ import os
 
 class IGBWriter:
     """
-    Class IGBWriter
-    Implements a writer in IGB format
+    Writes data in IGB format.  ``config`` keys (fname, nt, nx, ny, nz, org_t,
+    Tend, dim_t, units_x, units_y, units_z, units_t, units) set the attributes
+    of the same name; whichever of dim_t and Tend is missing is derived from
+    the other and org_t.
     """
 
 
@@ -25,7 +27,7 @@ class IGBWriter:
         self._units   : str        = None
         self.__fobj                = None
         self.__hwrt   : bool       = True
-        self.__data   : np.ndarray = None         # used for manual operations
+        self.__data   : np.ndarray = None         # data written by write_data_to_file
 
         if(config is not None):
             for attribute in self.__dict__.keys():
@@ -50,12 +52,12 @@ class IGBWriter:
         self._units_z = space_units
 
     def set_time_unit(self,time_unit: str):
-        """ set_time_unit(space_unit) sets the time unit to time_unit (string)
+        """ set_time_unit(time_unit) sets the time unit to time_unit (string)
         """
         self._units_t = time_unit
 
     def set_variable_unit(self,variable_unit:str):
-        """ set_variable_unit(variable_unit) sets the variable unit unit to variable_unit (string)
+        """ set_variable_unit(variable_unit) sets the unit of the stored variable to variable_unit (string)
         """
         self._units = variable_unit    
     
@@ -89,13 +91,13 @@ class IGBWriter:
             self._Tend = self._org_t + self._dim_t
              
     def set_dim_t(self,dim_t: float):
-        """ set_dim_t(dim_t) sets the temporal dimension (converts from time step to actual time)
+        """ set_dim_t(dim_t) sets the time span dim_t and Tend = org_t + dim_t
         """
         self._dim_t = dim_t
         self._Tend  = self._org_t + self._dim_t
 
     def set_data(self,data:np.ndarray):
-        """set_data(data): sets the internal variable of the data to the data data-array
+        """set_data(data): sets the (nt, nx) data array written by write_data_to_file
         """
         self.__data = data
         
@@ -120,11 +122,11 @@ class IGBWriter:
         return(self._nt)                  
 
     def org_t(self) -> float:
-        """ Tstart(): returns the time origin """
+        """ org_t(): returns the time origin """
         return (self._org_t)
 
     def dim_t(self) -> float:
-        """ dim_t(): returns the factor to convert from time step to time units
+        """ dim_t(): returns the time span dim_t
         """
         return(self._dim_t)
 
@@ -149,18 +151,19 @@ class IGBWriter:
         return(self._units_t)
 
     def units(self) -> str:
-        """units() returns the unknown unit
+        """units() returns the unit of the stored variable
         """
         return(self._units)
 
     def data(self) -> np.ndarray:
         """data(): returns the ndarray with stored data
-        the array is allocated OLNY with data/IGBReader initialisation
+        (set only by set_data, initialise_from_data or initialise_from_IGBReader)
         """
         return(self.__data)
 
     def imshow(self,data: np.ndarray):
-        """ imshow(data): writes the data to the file
+        """ imshow(data): writes one frame (the first nx values of data) to the file,
+        writing the header first if it has not been written
         """
         if self.__hwrt:
             self.__write_header()  
@@ -168,13 +171,13 @@ class IGBWriter:
             self.__fobj.write(struct.pack('f', data[ix]))
 
     def wait(self):
-        '''wait function; usually for plot on screen '''
+        '''wait(): closes the output file'''
         self.__fobj.close()
         for x in [0,1,2]:
             pass
 
     def write_data_to_file(self):
-        ''' This function is to write all the data to a file; to use igberiter as a standalone'''
+        ''' writes the header and all nt frames of the stored data, then closes the file'''
         if self.__hwrt:
             self.__write_header()  
         for n in range(self._nt):
@@ -183,13 +186,13 @@ class IGBWriter:
 
 
     def initialise_from_data(self, header:dict, data: np.ndarray):
-        """initialise_from_im tdata(header,data) initialises an IGBWriter object passing an header and a numpy ndarray of data
+        """initialise_from_data(header,data) initialises an IGBWriter object from a header dict and a numpy ndarray of data
         """ 
         self.__parse_header(header)
         self.__data = data
 
     def initialise_from_IGBReader(self, reader):
-        """initialise_from_IGBReader(reader) initialises an IGBWriter object from an IGBreader object
+        """initialise_from_IGBReader(reader) initialises an IGBWriter object from an IGBReader object
         """ 
         self.__parse_header(reader.header())
         self.__data = reader.data()
@@ -200,7 +203,7 @@ class IGBWriter:
         self.__fobj.close()
 
     def __write_header(self):
-        '''writes the header to the file.'''
+        '''writes the 1024-byte header (80-character lines, ending in a form feed) to the file.'''
         self.___openfile()
         if self._dim_t is  None:
             self._dim_t = self._nt-1
@@ -223,8 +226,8 @@ class IGBWriter:
         self.__hwrt = False
 
     def ___openfile(self):
-        '''openfile(): checks that the output directory exists and
-        that the file name has the extension .igb; opens a file object'''
+        '''openfile(): appends .igb to a file name without an extension, creates
+        the output directory if needed and opens the file'''
         try:
             if self.__fobj is None:
                 fdir  = os.path.split(self._fname)[0]
@@ -240,7 +243,8 @@ class IGBWriter:
             raise
 
     def __parse_header(self,header:dict):
-        '''__parse_header(header) used to copy from an igbreader object; it parses the header
+        '''__parse_header(header) sets the writer's attributes from a header dict
+        (e.g. IGBReader.header())
         '''
 
         for attribute, map_attribute in zip(['_nx','_ny','_nz','_nt'], ['x','y','z','t']):

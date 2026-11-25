@@ -2,7 +2,8 @@
 
 ``torch.compile`` cannot fuse ``torch.einsum`` or ``torch.linalg`` calls, so
 under compilation these functions use broadcast products and sums, and 3x3
-cofactor inverses and determinants, instead.  Eager results are unchanged.
+cofactor inverses and determinants, instead.  In eager mode they call the
+``torch`` functions directly.
 """
 
 import torch

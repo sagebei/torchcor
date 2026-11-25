@@ -52,12 +52,14 @@ class Mechanics:
         Mass per reference volume and Kelvin-Voigt coefficient of
         ``eta * dE/dt``; used by :meth:`solve_dynamic` only.
     quadrature_order, surface_quadrature_order, quadrature_rule:
-        Gauss points per axis (default: element degree), or explicit volume
-        points and weights.
+        Gauss points per axis for the volume and surface terms (default: the
+        element's ``volume_quadrature``/``surface_quadrature``), or explicit
+        volume points and weights.
     chunk_size:
         Elements assembled together; bounds peak memory.
     tangent_dtype:
-        Precision of element stiffness contractions only; ``None`` = mesh's.
+        Precision of the tangent (material tangent, frame rotation, element
+        stiffness); stress and residual keep the mesh dtype.  ``None`` = mesh's.
     compile:
         Compile element assembly with ``torch.compile``.
     """

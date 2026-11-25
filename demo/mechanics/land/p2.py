@@ -23,8 +23,7 @@ The benchmark quantities are the deformed ``z`` of the endocardial and
 epicardial apex (figure 6), the deformed midwall line (figure 7) and the
 longitudinal, circumferential and radial strains (figure 8).
 
-Reference: S. Land *et al.*, *Proc. R. Soc. A* **471**: 20150641 (2015),
-``../resources/benchmark.pdf``.
+Reference: S. Land *et al.*, *Proc. R. Soc. A* **471**: 20150641 (2015).
 """
 
 from pathlib import Path
@@ -58,7 +57,7 @@ MESHES = [(1, 6, 12), (1, 8, 16), (2, 12, 24), (3, 16, 32), (4, 20, 40)]
 #  What the paper says the answer is
 # =============================================================================
 #: Figure 6, deformed apex z (mm).  Consensus and the spread of the submitted
-#: solutions, with the LifeV outliers excluded.
+#: solutions, with one code's outlying submissions excluded.
 APEX = dict(endo=(-26.6, (-26.9, -26.4)), epi=(-28.3, (-28.5, -28.1)))
 #: Figure 7, deformed z of the apex end of the midwall line (mm).
 MIDLINE_APEX = (-27.3, (-27.6, -27.1))

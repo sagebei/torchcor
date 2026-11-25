@@ -7,7 +7,7 @@ flows, avoiding quadrature of sharply opening/closing valve samples.
 import numpy as np
 import pandas as pd
 
-#: Waveform column prefixes used by cpu_based/script_02 (profile="cpu").
+#: Waveform column prefixes of the CPU reference output (profile="cpu").
 CPU_WAVEFORM_NAMES = {"v_lv": "lv_v", "v_rv": "rv_v", "v_la": "la_v", "v_ra": "ra_v",
                       "p_sat": "sat_p", "q_sat": "sat_q", "q_mi": "lv_qi"}
 
@@ -53,11 +53,11 @@ def _interpolate(signal, positions):
 
 def summarise(result, waveforms=("v_lv", "p_sat", "q_sat", "q_mi"), points=100,
               profile="standard"):
-    """Standard physical outputs or cpu_based/script_02 compatible outputs.
+    """Standard physical outputs, or outputs compatible with the CPU reference (profile="cpu").
 
     Both profiles export q_*_mean waveforms on evenly spaced interval
-    midpoints, spanning phase 0.5/steps to 1-0.5/steps. Existing q_* columns
-    keep their instantaneous meaning. PCWP_mean and PCWP_peak are explicit.
+    midpoints, spanning phase 0.5/steps to 1-0.5/steps. q_* columns are
+    instantaneous flows. PCWP_mean and PCWP_peak are explicit.
     """
     try:
         from .KSModel import SIGNALS, OUTFLOWS
@@ -82,11 +82,12 @@ def summarise(result, waveforms=("v_lv", "p_sat", "q_sat", "q_mi"), points=100,
     pcwp_mean, pcwp_peak = mean(at("p_pvn")), at("p_pvn")[:, window].max(axis=1)
     ao_co = flux[:, OUTFLOWS.index("ao")] / period * 0.06
     mi_co = flux[:, OUTFLOWS.index("mi")] / period * 0.06
-    # script_02's CO is the mitral inflow summed over the cycle's samples with
-    # dt = 0.001 T, i.e. CO_mitral scaled by steps * 0.001 (0.999 on 999-interval
-    # grids).  It is taken from the transported mitral volume rather than the
-    # samples: near closure, valve samples can catch the valve shut and were up to
-    # 1.5 % low against tight LSODA, while this form stays within 0.1 %.
+    # The CPU reference's CO is the mitral inflow summed over the cycle's samples
+    # with dt = 0.001 T, i.e. CO_mitral scaled by steps * 0.001 (0.999 on
+    # 999-interval grids).  It is taken here from the transported mitral volume
+    # rather than the samples: near closure, valve samples can catch the valve
+    # shut and run up to 1.5 % low against a tight LSODA solve, while this form
+    # stays within 0.1 %.
     legacy_co = mi_co * steps * 0.001
     table = {
         "CO": legacy_co if profile == "cpu" else ao_co,

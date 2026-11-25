@@ -107,7 +107,7 @@ class LandModel:
     ``lam_m = min(lambda, 1.2)`` (eqs. 30-31), which gives h(1) = 1 exactly so
     that tension equals T_ref at maximal calcium, as the paper requires.
 
-    ``integrator="forward_euler"`` preserves the default discretization.
+    ``integrator="forward_euler"`` (the default) takes explicit Euler steps.
     ``"rush_larsen"`` integrates each affine state equation with the other
     states held at their old values. Both schemes update all states together.
 
@@ -183,13 +183,12 @@ class LandModel:
         after which the blocked, pre- and post-powerstroke fractions satisfy a
         linear system whose solution is a single expression in the blocked
         fraction B.  It is written per B, not per unblocked fraction U, because
-        at zero calcium B/U overflows float32 and the result became inf * 0.
+        at zero calcium B/U overflows float32 and would give inf * 0.
 
-        This replaces integrating to equilibrium, which was not merely slower:
-        the blocked-state rate is ``k_b * min(100, TRPN ** (-n_Tm/2)) * U`` and
-        starts at 100 times ``k_b``, so for the skinned parameters an 0.1 ms
-        step diverged -- 2.648, then -1.723, reaching -149 by the tenth step.
-        A closed form has no step to choose and no stability condition.
+        Integrating to equilibrium instead is stiff: the blocked-state rate is
+        ``k_b * min(100, TRPN ** (-n_Tm/2)) * U`` and starts at 100 times
+        ``k_b``, so for the skinned parameters a 0.1 ms step diverges.  A
+        closed form has no step to choose and no stability condition.
         """
         p = self.p
         ca = self._broadcast(calcium)
@@ -218,7 +217,7 @@ class LandModel:
     def settle(self, calcium, stretch=1.0, dt=0.01, tol=1e-12, max_steps=2_000_000):
         """Integrate to equilibrium.  Prefer :meth:`steady_state`, which is exact.
 
-        Retained to check that closed form against the integrator.  The default
+        Useful to check that closed form against the integrator.  The default
         step is small because the blocked-state rate is stiff from an
         unequilibrated start; ``steady_state`` avoids the question entirely.
         """
@@ -358,8 +357,8 @@ class LandModel:
 
         The first term is the distortion response; the second is the explicit
         length dependence, which eq. (44) keeps and eq. (42) drops.  Each
-        derivative appears exactly once.  Verified against a difference
-        quotient of the tension rate in ``benchmark.verification``.
+        derivative appears exactly once.  :meth:`tension_rate` gives an
+        independent check by differencing in the stretch rate.
         """
         state = self.state if state is None else state
         lam = self._broadcast(stretch)
@@ -381,7 +380,7 @@ class LandModel:
             dTa/dt = grad_r g . r_dot  +  dg/dlambda . lambda_dot.
 
         Forward-mode autodiff of :meth:`tension` gives both parts exactly and
-        in any dtype -- difference quotients lost most of their digits in
+        in any dtype -- difference quotients lose most of their digits in
         float32 -- and stays independent of the hand-derived ``h'`` that
         :meth:`active_stiffness` uses.
         """

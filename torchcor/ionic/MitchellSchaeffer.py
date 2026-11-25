@@ -33,9 +33,7 @@ class MitchellSchaeffer:
         self.tau_out = 5.0
         self.V_init = self.V_min
 
-        # 0 lookup tables
-
-        # 1 states variables
+        # 1 state variable
         self.h = torch.tensor([self.h_init])
 
         if not torch.jit.is_scripting():
@@ -73,13 +71,13 @@ class MitchellSchaeffer:
         return V
 
     def differentiate(self, V):
-        # Compute storevars and external modvars
+        # Ionic currents and Iion
         Uamp = (self.V_max-(self.V_min))
         Jin = ((((self.h*((V-(self.V_min))/Uamp))*(((V-(self.V_min))/Uamp)-(self.a_crit)))*((self.V_max-(V))/Uamp))/self.tau_in)
         Jout = (-(((V-(self.V_min))/Uamp)/self.tau_out))
         Iion = ((-Uamp)*(Jin+Jout))
 
-        # Complete Forward Euler Update
+        # Forward Euler update
         U = ((V-(self.V_min))/Uamp)
         diff_h = (torch.where((U<self.V_gate), ((1.-(self.h))/self.tau_open), ((-self.h)/self.tau_close)))
         h_new = self.h+diff_h*self.dt
@@ -94,7 +92,7 @@ if __name__ == "__main__":
     import matplotlib.pyplot as plt
     import numpy as np
     dt = 0.01
-    dt_imp = float(np.float32(dt))   # limpet keeps the IMP time step in a float
+    dt_imp = float(np.float32(dt))   # single-precision time step, as in the reference implementation
     stimulus = 0.3
     device = torch.device(f"cuda:0" if torch.cuda.is_available() else "cpu")
     ionic = MitchellSchaeffer(dt=dt_imp, 

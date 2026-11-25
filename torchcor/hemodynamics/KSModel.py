@@ -56,11 +56,11 @@ SIGNALS = (tuple(f"v_{c}" for c in COMPARTMENTS)
            + tuple(f"p_{c}" for c in COMPARTMENTS)
            + tuple(f"q_{f}" for f in OUTFLOWS))
 
-#: Inertance at or below this is treated as zero, as in ModularCirc.
+#: Inertance at or below this is treated as zero.
 INERTANCE_FLOOR = 1e-11
 
 #: Runge-Kutta steps per recorded interval. Compiled kernels use blocks of eight.
-#: 16 matches script_02's outputs as closely as 32 at half the cost; use 32 when
+#: 16 matches the CPU reference outputs as closely as 32 at half the cost; use 32 when
 #: interval-mean valve flows are needed to 0.1 % of peak in the hardest cases.
 SUBSTEPS = 16
 
@@ -189,7 +189,7 @@ def interval(t, y, h, substeps, par):
 
 
 def make_advance(substeps, compile=True):
-    """Bound compiled graphs to eight RK4 steps while supporting refinement."""
+    """``advance(t, y, h, par)``: one output interval of ``substeps`` RK4 steps, compiled in blocks of at most eight."""
     if not isinstance(substeps, int) or substeps < 1:
         raise ValueError("substeps must be a positive integer")
     if not compile:
@@ -251,7 +251,7 @@ def make_step(advance, par, h, y, k, trace, mean_flow, flux, graph=True):
 def repetition_residual(current, previous):
     """Maximum signal change relative to the previous cycle's peak.
 
-    Near-zero reference signals use absolute error, as in the CPU solver.
+    Signals whose previous peak is below 1e-10 use the absolute change.
     """
     change = (current - previous).abs().amax(dim=1)
     scale = previous.abs().amax(dim=1)
@@ -266,8 +266,9 @@ def simulate(par, cycles=60, steps=1000, substeps=SUBSTEPS, tol=1e-4, compile=Tr
     The trace holds ``steps + 1`` samples spanning the full cycle, endpoints
     included, so sample i is exactly phase i / steps.  A case is accepted when
     all ten volumes and all ten pressures repeat the previous cycle to within
-    ``tol``; its output is frozen there. ``convergence='cpu'`` checks the CPU's
-    four signals, excludes the endpoint and waits at least three cycles.
+    ``tol``; its output is frozen there. ``convergence='cpu'`` checks only the
+    CPU reference's four signals (p_pat, q_pat, p_rv, v_rv), excludes the
+    endpoint and waits at least three cycles.
     ``stop_cycles`` captures specified one-based cycles without labelling
     unconverged cases as settled. Interval-average flows use transported flux.
     """
@@ -362,7 +363,7 @@ def summarise(result, waveforms=WAVEFORMS, points=100, profile="standard"):
 
 
 def physiological(results, ranges):
-    """True for each case whose waveforms stay within ``ranges``, as filter_signal in cpu_based/utils.py.
+    """True for each case whose waveforms stay within ``ranges``.
 
     ``ranges`` maps (waveform column prefix, "min" or "max") to (low, high),
     e.g. {("lv_v", "max"): (18.0, 485.0)}; a case is kept only if that
@@ -391,7 +392,7 @@ class KSModel:
         results = ks.run(device="cuda")
         results.to_csv("KS_output_1024.csv")
 
-    Results follow cpu_based/script_02: its time grid (dt = 0.001 T), output
+    Results follow the CPU reference: its time grid (dt = 0.001 T), output
     definitions (CO from the mitral samples, PCWP as the peak, T = n_c dt) and
     column names (v_lv is written as lv_v_0 ... lv_v_100, p_sat as sat_p_0 ...).
 
@@ -424,8 +425,8 @@ class KSModel:
             tol=1e-4, chunk=16384, points=100):
         """Simulate every case and return one row per case with the requested outputs.
 
-        A case has converged when script_02's four signals (p_pat, q_pat, p_rv,
-        v_rv) repeat the previous cycle within ``tol``, after at least 3 cycles.
+        A case has converged when the CPU reference's four signals (p_pat, q_pat,
+        p_rv, v_rv) repeat the previous cycle within ``tol``, after at least 3 cycles.
         """
         if chunk < 1:
             raise ValueError("chunk must be positive")
@@ -441,7 +442,7 @@ class KSModel:
             names = self.output + ([] if "converged" in self.output else ["converged"])
             waveforms = list(dict.fromkeys(waveform_signal(n) for n in names if waveform_signal(n)))
 
-        # Intervals per cycle, as ModularCirc: int(T / dt) with dt = 0.001 T, so 1000 or 999.
+        # Intervals per cycle: int(T / dt) with dt = 0.001 T, so 1000 or, when the division rounds down, 999.
         T = self.cases["T"].to_numpy()
         grid = (T / (0.001 * T)).astype(int)
 

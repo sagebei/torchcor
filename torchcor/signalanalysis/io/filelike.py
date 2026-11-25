@@ -18,9 +18,9 @@
 
 class FileLikeMixin(object):
     """
-    Implements a file-like mixin that essentially allows self-closing when exiting a "with-block".
+    Context-manager mixin: leaving a ``with`` block calls ``self.close()`` and does not suppress exceptions.
 
-    For information on context managers see `https://docs.python.org/2/library/stdtypes.html#context-manager-types`
+    See https://docs.python.org/3/library/stdtypes.html#context-manager-types
     """
 
     def __enter__(self):

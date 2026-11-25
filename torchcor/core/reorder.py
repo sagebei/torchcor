@@ -13,8 +13,6 @@ class RCM:
         self.dtype = dtype
 
     def calculate_rcm_order(self, vertices, triangles):
-        # vertices = torch.from_numpy(vertices).to(dtype=self.dtype, device=self.device)
-        # triangles = torch.from_numpy(triangles).to(dtype=torch.long, device=self.device)
         n_vertices = vertices.shape[0]
 
         indices = []
@@ -24,7 +22,7 @@ class RCM:
             y = triangles[:, j]  # (N, )
             indices.append(torch.stack([x, y],  dim=0))  # (2, N)
         
-        indices = torch.cat(indices, dim=1)   # (2, N)
+        indices = torch.cat(indices, dim=1)   # (2, P*N), P = node pairs (i < j) per element
         values = torch.ones(indices.shape[1])
 
         indices = indices.cpu().numpy()
@@ -49,6 +47,8 @@ class RCM:
     
 
 class RowDensity:
+    """Orders nodes by descending pair count (rows of the element pattern); same interface as RCM."""
+
     def __init__(self, device, dtype):
         self.rcm_order = None
         self.rcm_map = None
@@ -57,8 +57,6 @@ class RowDensity:
         self.dtype = dtype
 
     def calculate_rcm_order(self, vertices, triangles):
-        # vertices = torch.from_numpy(vertices).to(dtype=self.dtype, device=self.device)
-        # triangles = torch.from_numpy(triangles).to(dtype=torch.long, device=self.device)
         n_vertices = vertices.shape[0]
 
         indices = []
@@ -67,7 +65,7 @@ class RowDensity:
             x = triangles[:, i]  # (N, )
             indices.append(x)  # (N, )
         
-        row_indices = torch.cat(indices, dim=0)   # (N,)
+        row_indices = torch.cat(indices, dim=0)   # (P*N,), first node of each pair (i < j)
         row_activity = torch.bincount(row_indices, minlength=n_vertices)
 
         self.rcm_order = torch.argsort(row_activity, descending=True)

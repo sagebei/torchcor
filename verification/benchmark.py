@@ -45,8 +45,8 @@ class Monodomain:
         self.material_config = None
 
         
-        self.Chi = 140  # mm
-        self.Cm = 0.01  # uFmm
+        self.Chi = 140  # mm^-1
+        self.Cm = 0.01  # uF/mm^2
         self.K = None
         self.M = None
         self.A = None
@@ -62,7 +62,7 @@ class Monodomain:
         width = 7    # mm
         height = 3   # mm
 
-        # Create the cube with tethrahedrals
+        # Mesh the 20 x 7 x 3 mm box with tetrahedra
         with pygmsh.geo.Geometry() as geom:
             geom.add_box(
                 x0=0, x1=length,  
@@ -175,7 +175,7 @@ class Monodomain:
             
             b = u * self.Cm + self.dt * du
 
-            # apply the stimulus for 2 mm
+            # apply the stimulus for the first 2 ms
             if ctime <= 2.0:
                 b += self.dt * stimulus / 100
 

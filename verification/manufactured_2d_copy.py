@@ -53,8 +53,8 @@ class Monodomain:
 
         self.material_config = None
 
-        self.Chi = 1  # mm
-        self.Cm = 1  # uFmm
+        self.Chi = 1
+        self.Cm = 1
         self.theta = 0.5
         self.K = None
         self.M = None
@@ -74,7 +74,7 @@ class Monodomain:
         y = np.linspace(0, L, self.Ny)
         X, Y = np.meshgrid(x, y)
         
-        # Flatten the X, Y, Z arrays for input to Delaunay
+        # Flatten the X, Y grids into the (N, 2) points passed to Delaunay
         vertices = np.vstack([X.flatten(), Y.flatten()]).T
 
         self.triangles = torch.from_numpy(Delaunay(vertices).simplices).to(dtype=torch.long, device=device)
@@ -138,7 +138,7 @@ class Monodomain:
             b = u * self.Cm - self.dt * Iion
             b = self.M @ b * self.Chi
             b -= (1 - self.theta) * self.K @ u * dt
-            # boundary condition
+            # Dirichlet boundary values from the exact solution
             b[self.dirichlet_boundary_nodes] = w[self.dirichlet_boundary_nodes]
             
             u, n_iter = cg.solve(b, a_tol=a_tol, r_tol=r_tol, max_iter=max_iter)
@@ -171,13 +171,6 @@ class Monodomain:
         plt.xlabel("Time (ms)", fontsize=14)
         plt.ylabel("Relative norm difference", fontsize=14)
         
-        # x_space = np.linspace(0, 30, 5).tolist()
-        # plt.xticks(x_space)
-        # y_space = np.linspace(0, 0.006, 4).tolist()
-        # plt.yticks(y_space)
-        
-        # plt.legend()
-        # plt.grid(True, linestyle="--", alpha=0.5)
         plt.tight_layout()
         plt.savefig(f"maufactured_8.pdf", format="pdf")
 

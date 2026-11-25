@@ -64,7 +64,6 @@ class ConjugateGradient:
             
             self.z.copy_(self.preconditioner.apply(self.r))
             z_new_norm = torch.linalg.vector_norm(self.z)
-            # raise Exception(z_new_norm.item() / b_norm.item(), r_tol)
             if z_new_norm.item() < a_tol or (z_new_norm.item() / b_norm.item()) < r_tol:
                 break
 

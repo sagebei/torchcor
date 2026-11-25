@@ -21,17 +21,18 @@ The cell is stepped as the tissue solvers step it -- forward Euler on the
 membrane voltage, ``V += dt * dV/dt``, with the model's own updates of the rest
 -- and stimulated at the start of every cycle; the state is taken at the end of
 the last cycle, just before the next stimulus.  The default stimulus, 60 mV/ms
-(uA/uF) for 1 ms, is CARPentry's single-cell default; models with a normalised
-voltage (Aliev-Panfilov, Mitchell-Schaeffer, ...) need their own.  A single cell
+(uA/uF) for 1 ms, is a common single-cell pacing stimulus; models with a
+normalised voltage (Aliev-Panfilov, Mitchell-Schaeffer, ...) need their own.  A single cell
 is paced fastest on the CPU, so it is always paced there, whatever device the
 model was made for: the model (and contraction model) are moved to the CPU for
 the pacing and back after it.  The paced ``state_values`` carry over to the
 model's own device when it is next initialised (:meth:`load_state` likewise).
 
-The ionic model runs in C: its own step is translated and compiled once
-(:class:`~torchcor.electrophysiology.translator.CellProgram`), the same updates
-in the same order, about a hundred times faster than stepping it from Python.
-A contraction model, over the last beats, is advanced from Python beside it.
+The ionic model runs in C: its own step is traced, translated to C and
+compiled once (:class:`~torchcor.electrophysiology.translator.CellProgram`),
+with the same updates in the same order, about a hundred times faster than
+stepping it from Python.  Over the last beats a contraction model, if given,
+is advanced from Python one step at a time beside it.
 """
 
 import torch
@@ -130,7 +131,7 @@ class PrePace:
         for beat in range(self.beats):
             if beat < coupled:                    # the whole beat in C
                 peak, diastolic = program.beat(steps, pulse, self.stimulus, sample)
-            else:                                 # step by step, the contraction model beside
+            else:                                 # one C step at a time, driving the contraction model
                 peak = 0.0
                 for k in range(steps):
                     _, diastolic = program.beat(1, int(k < pulse), self.stimulus, 0)

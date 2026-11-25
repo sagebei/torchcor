@@ -11,9 +11,9 @@ simulation_time = 500
 dt = 0.01
 
 mesh_dir = Path.home() / "torchcor_data" / "input" / "ep" / "ventricle"
-# Load in the ionic model. Here we use TenTussherPanfilov for the simulation on bi-ventricle
+# The ionic model: TenTusscherPanfilov (endocardial cells) on the biventricle
 im = TenTusscherPanfilov(cell_type="ENDO", dt=dt, dtype=dtype)
-# 1. Initialise the Mondomain model
+# 1. Initialise the Monodomain model
 simulator = Monodomain(ionic_models=[im], T=simulation_time, dt=dt, dtype=dtype)
 # 2. Load in the mesh files (.pts .elem .lon)
 simulator.load_mesh(path=mesh_dir)
@@ -32,7 +32,7 @@ snapshot_interval = 1
 Vm = simulator.solve(a_tol=1e-5,              # absolute tolerance
                      r_tol=1e-5,              # relative tolerance
                      max_iter=100,            # maximum number of iterations for each CG calculation
-                     snapshot_interval=snapshot_interval,     # save the soluation after every 1 ms
+                     snapshot_interval=snapshot_interval,     # save the solution every 1 ms
                      verbose=True,
                      result_path="./monodomain_biventricle")  # the folder in which the results are saved
 
@@ -47,4 +47,4 @@ RTs = simulator.compute_repolarization_map(Vm=Vm,
                                            threshold=-70)
 print("RTs: ", RTs.min().item(), RTs.cpu().max().item(), flush=True)
 
-# simulator.vm_to_vtk(Vm=Vm, step=10)
+# Optional VTK output of every 10th snapshot: simulator.vm_to_vtk(Vm=Vm, step=10)

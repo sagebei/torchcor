@@ -11,8 +11,6 @@ from typing import List, Tuple, Optional, Union
 
 from torchcor.signalanalysis import tools
 
-# plt.style.use('seaborn')
-
 __all__ = ['Axes3D']    # Workaround to prevent Axes3D import statement to be labelled as unused
 
 
@@ -38,31 +36,31 @@ def plot_xyz_components(vcgs: Union[pd.DataFrame, List[pd.DataFrame]],
     legend : list of str, optional
         Legend names for each VCG trace, default=None
     colours : list of list of float or list of str, optional
-        Colours to use for plotting, default=common_analysis.get_plot_colours
+        Colours to use for plotting, default=tools.plotting.get_plot_colours
     linestyles : list of str, optional
-        Linestyles to use for plotting, default='-'
+        Linestyles to use for plotting, default=tools.plotting.get_plot_lines
     legend_location : str, optional
         Location to plot the legend. Default=None, which will translate to 'best' if no legend is required for
         limits, or 'upper right' if legend is needed for limits
     limits: list of list of float, optional
         QRS limits to plot on axes, default=None
-        To be presented in form [[qrs_start1, qrs_starts, ...], [qrs_end1, qrs_end2, ...], ...]
+        To be presented in form [[qrs_start1, qrs_start2, ...], [qrs_end1, qrs_end2, ...], ...]
     limits_legend : list of str, optional
         Legend to apply to the limits plotted, default=None
     limits_colours : list of list of float or list of str, optional
-        Colours to use when plotting limits, default=common_analysis.get_plot_colours
+        Colours to use when plotting limits, default=tools.plotting.get_plot_colours
     limits_linestyles : list of str, optional
-        Linestyles to use when plotting limits, default='-'
+        Linestyles to use when plotting limits, default=tools.plotting.get_plot_lines
     limits_legend_location : str, optional
         Location to use for the legend containing the limits data
     layout : {'grid', 'figures', 'combined', 'row', 'column', 'best'}, optional
         Layout of resulting plot
-            grid        x,y,z plots are arranged in a grid (like best, but more rigid grid)
+            grid        x,y,z plots are arranged in a 2x2 grid (x, y on top, z bottom left)
             figures     Each x,y,z plot is on a separate figure
             combined    x,y,z plots are combined on a single set of axes
-            row         x,y,z plots are arranged on a horizontal row in one figure
-            column      x,y,z plots are arranged in a vertical column in one figure
-            best        x,y,z plots are arranged to try and optimise space (nb: figures not equal sizes...)
+            row         x,y,z plots are on a 3x1 grid (stacked vertically) in one figure
+            column      x,y,z plots are on a 1x3 grid (side by side) in one figure
+            best        x, y side by side on top, z centred below (nb: z is narrower)
 
     Returns
     -------
@@ -333,7 +331,6 @@ def plot_3d(vcg: pd.DataFrame,
     if fig is None:
         fig = plt.figure()
         ax = fig.add_subplot(111, projection='3d')
-        # fig, ax = plt.subplots(1, 1, projection='3d')
     else:
         ax = fig.gca()
 
@@ -365,8 +362,8 @@ def animate_3d(vcg: np.ndarray,
 
     Parameters
     ----------
-    vcg : np.ndarray
-        VCG data
+    vcg : pd.DataFrame
+        VCG data, columns x, y, z
     limits : float or list of float or list of list of floats, optional
         Limits for the axes. If none, will set to the min/max values of the provided data. Can provide either as:
          1) a single value (+/- of that value applied to all axes)
@@ -419,9 +416,8 @@ def animate_3d(vcg: np.ndarray,
     # call the animator.  blit=True means only re-draw the parts that have changed.
     anim = animation.FuncAnimation(fig, animate, init_func=init, frames=vcg.shape[0], interval=30, blit=True)
 
-    # save the animation as an mp4.  This requires ffmpeg or mencoder to be installed.  The extra_args ensure that the
-    # x264 codec is used, so that the video can be embedded in html5.  You may need to adjust this for your system: for
-    # more information, see http://matplotlib.sourceforge.net/api/animation_api.html
+    # Save as mp4 (requires a movie writer such as ffmpeg). extra_args select the x264 codec, so that the video can
+    # be embedded in html5
     anim.save(output_file, fps=30, extra_args=['-vcodec', 'libx264'])
 
     plt.show()
@@ -461,7 +457,7 @@ def plot_xyz_vector(vector: Optional[List[float]] = None,
     Raises
     ------
     ValueError
-        Exactly one of vertices and x,y,z must be given
+        Exactly one of vector and x,y,z must be given
 
     Notes
     -----
@@ -496,9 +492,7 @@ def plot_xyz_vector(vector: Optional[List[float]] = None,
     else:
         ax = fig.gca()
 
-    """ Adapt linestyle variable if required
-    (see http://matplotlib.1069221.n5.nabble.com/linestyle-option-for-FancyArrowPatch-and-similar-commands-td39913.html)
-    """
+    """ Convert short linestyle codes to the names accepted by FancyArrowPatch """
     if linestyle == '--':
         linestyle = 'dashed'
     elif linestyle == ':':
@@ -607,9 +601,8 @@ def plot_spatial_velocity(vcg: Union[pd.DataFrame, List[pd.DataFrame]],
                           filter_sv: bool = True) -> Tuple:
     """ Plot the spatial velocity for given VCG data
 
-    Plot the spatial velocity and VCG elements, with limits (e.g. QRS limits) if provided. Note that if spatial
-    velocity is not provided, default values will be used to calculate it - if anything else is desired, then spatial
-    velocity must be calculated first and provided to the function.
+    Plot the spatial velocity and VCG elements, with limits (e.g. QRS limits) if provided. The spatial velocity must
+    be calculated beforehand and passed as `sv`.
 
     Parameters
     ----------
@@ -630,13 +623,12 @@ def plot_spatial_velocity(vcg: Union[pd.DataFrame, List[pd.DataFrame]],
         Labels to apply to the limits, default=None
     limits_linestyles : list of str, optional
         Linestyles to apply to the different limits being supplied, default=None (will use varying linestyles based
-        on signalanalysis.tools.plotting.get_plot_lines)
+        on tools.plotting.get_plot_lines)
     limits_colours : list of str, optional
         Colours to apply to the different limits being supplied, default=None (will use varying colours based on
-        signalanalysis.tools.plotting.get_plot_colours)
+        tools.plotting.get_plot_colours)
     filter_sv : bool, optional
-        Whether or not to apply filtering to spatial velocity prior to finding the start/end points for the
-        threshold, default=True
+        Not used, default=True
 
     Returns
     -------
@@ -656,7 +648,7 @@ def plot_spatial_velocity(vcg: Union[pd.DataFrame, List[pd.DataFrame]],
                                                            default_entry='line')
     limits_colours = tools.python.convert_input_to_list(limits_colours, n_list=len(limits), default_entry='colour')
 
-    # Prepare figures and aces
+    # Prepare figures and axes
     if fig is None:
         fig = plt.figure()
         ax = dict()
@@ -668,7 +660,6 @@ def plot_spatial_velocity(vcg: Union[pd.DataFrame, List[pd.DataFrame]],
         plt.setp(ax['x'].get_xticklabels(), visible=False)
         plt.setp(ax['y'].get_xticklabels(), visible=False)
         gs.update(hspace=0.05)
-        # colours = tools.plotting.get_plot_colours(n_vcg)
     else:
         ax = dict()
         ax_sv, ax_vcg_x, ax_vcg_y, ax_vcg_z = fig.get_axes()
@@ -710,7 +701,6 @@ def plot_spatial_velocity(vcg: Union[pd.DataFrame, List[pd.DataFrame]],
         print(limits)
         # Cycle through each limit provided, e.g. QRS start, QRS end...
         for (qrs_limit, limits_linestyle, limits_colour) in zip(limits, limits_linestyles, limits_colours):
-            # i_colour = i_colour_init
             add_limit_handle = True
 
             # Plot limits for each given VCG
@@ -725,7 +715,6 @@ def plot_spatial_velocity(vcg: Union[pd.DataFrame, List[pd.DataFrame]],
                     else:
                         ax[key].axvline(sim_qrs_limit, color=limits_colour, alpha=0.8,
                                         linestyle=limits_linestyle, label=None)
-                # i_colour += 1
 
     """ Add legend_vcg and legend_limits """
     if legend_vcg[0] is not None:
@@ -744,9 +733,6 @@ def plot_spatial_velocity(vcg: Union[pd.DataFrame, List[pd.DataFrame]],
         if legend_vcg[0] is not None:
             ax['sv'].add_artist(leg_vcg)
 
-    # if legend_limits is not None:
-    #     print()
-
     return fig, ax
 
 
@@ -764,9 +750,7 @@ def plot_metric_change(metrics: List[List[List[float]]],
                        layout: str = None,
                        axis_match: bool = True,
                        no_labels: bool = False) -> Tuple:
-    """ Function to plot all the various figures for trend analysis in one go.
-
-    TODO: labels parameter seems redundant - potentially remove
+    """ Plot a metric against scar volume, scar area and scar extent in phi, rho and z (hard-coded scar data).
 
     Parameters
     ----------
@@ -792,7 +776,7 @@ def plot_metric_change(metrics: List[List[List[float]]],
         the longest line plot to be drawn (rho), default=['.' for _ in range(len(metrics_rho))]
     colours : list of str, optional
         Sequence of colours to plot data (if plotting LV and septal data, will require two different colours to allow
-        them to be distinguished), default=common_analysis.get_plot_colours(len(metrics_rho))
+        them to be distinguished), default=tools.plotting.get_plot_colours(len(metrics_rho))
     linestyles : list of str, optional
         Linestyles to be used for plotting the data on lineplots, default=['-' for _ in range(len(metrics_rho))]
     layout : {'combined', 'figures'}, optional
@@ -810,6 +794,10 @@ def plot_metric_change(metrics: List[List[List[float]]],
         Handle to figure(s)
     ax : dict
         Handles to axes
+
+    Notes
+    -----
+    `labels`, `scattermarkers`, `linemarkers`, `colours` and `linestyles` are not applied to the plots.
     """
     plt.rc('font', family='sans-serif')
     plt.rc('text', usetex=True)
@@ -903,7 +891,6 @@ def plot_metric_change(metrics: List[List[List[float]]],
         ax['phi_septum'] = fig.add_subplot(gs[1, 2])
         ax['rho'] = fig.add_subplot(gs[2, 2])
         ax['z'] = fig.add_subplot(gs[3, 2])
-        # plt.setp(ax['y'].get_yticklabels(), visible=False)
         gs.update(left=0.05, right=0.95, bottom=0.05, top=0.95, wspace=0.09, hspace=0.25)
     elif layout == 'figures':
         fig = {key: plt.figure() for key in keys}
@@ -919,9 +906,6 @@ def plot_metric_change(metrics: List[List[List[float]]],
     # Volume
     for (metric, volume, label, colour, scattermarker) in zip(metrics, volumes, labels, colours, scattermarkers):
         ax['volume'].plot(volume, metric)
-    # ax['volume'].plot(volume_lv, metric_lv, '+', label='LV', markersize=10, markeredgewidth=3, color='C0')
-    # ax['volume'].plot(volume_septum, metric_septum, 'o', markersize=10, markeredgewidth=3, label='Septum',
-    #                       markerfacecolor='none', color='C1')
     if no_labels:
         plt.setp(ax['volume'].get_xticklabels(), visible=False)
         plt.setp(ax['volume'].get_yticklabels(), visible=False)
@@ -933,9 +917,6 @@ def plot_metric_change(metrics: List[List[List[float]]],
     # Area
     for (metric, area, label, colour, scattermarker) in zip(metrics, areas, labels, colours, scattermarkers):
         ax['area'].plot(area, metric)
-    # ax['area'].plot(area_lv_norm, metric_lv, '+', label='LV', markersize=10, markeredgewidth=3, color='C0')
-    # ax['area'].plot(area_septum_norm, metric_septum, 'o', markersize=10, markeredgewidth=3, label='Septum',
-    #                 markerfacecolor='none', color='C1')
     if no_labels:
         plt.setp(ax['area'].get_xticklabels(), visible=False)
         plt.setp(ax['area'].get_yticklabels(), visible=False)
@@ -950,7 +931,6 @@ def plot_metric_change(metrics: List[List[List[float]]],
             ax['phi_lv'].plot(metric, linewidths_ecg=3)
         else:
             ax['phi_septum'].plot(metric, linewidths_ecg=3)
-    # ax['phi_lv'].plot(metric_phi_lv, 'o-', label='LV', linewidth=3, color='C0')
     ax['phi_lv'].set_xticks(list(range(len(legend_phi_lv))))
     if no_labels:
         plt.setp(ax['phi_lv'].get_xticklabels(), visible=False)
@@ -961,7 +941,6 @@ def plot_metric_change(metrics: List[List[List[float]]],
         ax['phi_lv'].set_xlabel(r'$\phi$')
 
     # Phi (septum)
-    # ax['phi_septum'].plot(metric_phi_septum, 'o-', label='Septum', linewidth=3, color='C1')
     ax['phi_septum'].set_xticks(list(range(len(legend_phi_septum))))
     if no_labels:
         plt.setp(ax['phi_septum'].get_xticklabels(), visible=False)
@@ -975,8 +954,6 @@ def plot_metric_change(metrics: List[List[List[float]]],
     for (metric, label, colour, marker, linestyle, metric_lv) in zip(metrics_rho, labels, colours, linemarkers,
                                                                      linestyles, metrics_lv):
         ax['rho'].plot(metric, linewidths_ecg=3)
-    # ax['rho'].plot(metric_rho_lv, 'o-', label='LV', linewidth=3, color='C0')
-    # ax['rho'].plot(metric_rho_septum, 'o-', label='Septum', linewidth=3, color='C1')
     ax['rho'].set_xticks(list(range(len(legend_rho))))
     if no_labels:
         plt.setp(ax['rho'].get_xticklabels(), visible=False)
@@ -990,8 +967,6 @@ def plot_metric_change(metrics: List[List[List[float]]],
     for (metric, label, colour, marker, linestyle, metric_lv) in zip(metrics_z, labels, colours, linemarkers,
                                                                      linestyles, metrics_lv):
         ax['z'].plot(metric, linewidths_ecg=3)
-    # ax['z'].plot(metric_z_lv, 'o-', label='LV', linewidth=3, color='C0')
-    # ax['z'].plot(metric_z_septum, 'o-', label='Septum', linewidth=3, color='C1')
     ax['z'].set_xticks(list(range(len(legend_z))))
     if no_labels:
         plt.setp(ax['z'].get_xticklabels(), visible=False)
@@ -1057,9 +1032,7 @@ def plot_metric_change_barplot(metrics_cont: List[List[float]],
     else:
         print("Invalid argument given for layout")
         return None, None
-    # fig, ax = plt.subplots()
 
-    # index = np.arange(len(metrics_cont))
     index = [0, 1, 2]
     bar_width = 1.2
     opacity = 0.8
@@ -1073,16 +1046,6 @@ def plot_metric_change_barplot(metrics_cont: List[List[float]],
         ax.set_xticks([])
     axes[-1].legend()
 
-    # """ Plot bar charts """
-    # plt.bar(index-bar_width, metrics_cont, bar_width, label='Control')
-    # plt.bar(index, metrics_lv, bar_width, label='LV Scar')
-    # plt.bar(index+bar_width, metrics_sept, label='Septum Scar')
-    #
-    # """ Add labels """
-    # ax.set_ylabel('Fractional Change')
-    # ax.legend()
-    # ax.set_xticklabels(index, metric_labels)
-
     return fig, axes
 
 
@@ -1094,8 +1057,6 @@ def plot_density_effect(metrics: List[List[float]],
                         colours: List[str] = None,
                         markers: List[str] = None):
     """ Plot the effect of density on metrics.
-
-    TODO: look into decorator for the LaTeX preamble?
 
     Parameters
     ----------
@@ -1110,9 +1071,13 @@ def plot_density_effect(metrics: List[List[float]],
     linestyles : list of str, optional
         Linestyles for the density effect plots, default=['-' for _ in range(len(metrics))]
     colours : list of str, optional
-        Colours to use for the plot, default=common_analysis.get_plot_colours(len(metrics))
+        Colours to use for the plot, default=tools.plotting.get_plot_colours(len(metrics))
     markers : list of str, optional
         Markers to use for the discrete data points in the plot, default=['o' for _ in range(len(metrics))]
+
+    Notes
+    -----
+    `metric_labels`, `linestyles`, `colours` and `markers` are not applied to the plotted lines.
     """
     preamble = {
         'font.family': 'sans-serif',
@@ -1120,7 +1085,6 @@ def plot_density_effect(metrics: List[List[float]],
         'text.latex.preamble': [r'\usepackage{amsmath}']
     }
     plt.rcParams.update(preamble)
-    # plt.rc('text', usetex=True)
 
     """ Process input arguments. """
     if not isinstance(metrics[0], list):

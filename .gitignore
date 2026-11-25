@@ -57,8 +57,8 @@ results
 results/*
 results_rep/
 
-# Simulation output: openCARP writes its simID directory and a run log next to
-# the parameter file; the demos write their own result directories.
+# Simulation output: benchmark result directories and run logs, and the demos'
+# result directories.
 benchmark/opencarp/**/biv/
 benchmark/opencarp/**/biv_rep/
 benchmark/opencarp/**/out_CARP

@@ -5,7 +5,7 @@ from petsc4py import PETSc
 residuals = []
 
 def monitor(ksp, it, anorm):
-    """Custom monitor function to track residual norms."""
+    """Print and record the residual norm of each Krylov iteration."""
     print(f"Iteration {it}: Residual Norm = {anorm}")
     residuals.append((it, anorm))  # Store iteration and residual
 
@@ -25,7 +25,6 @@ A.assemble()
 b = PETSc.Vec().createSeq(len(b_torch))
 b.setArray(b_torch.numpy())
 
-# x = PETSc.Vec().createSeq(len(b_torch))
 x = A.createVecRight()  # Creates a compatible vector for A's columns
 x.set(-86.2)
 

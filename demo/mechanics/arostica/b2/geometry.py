@@ -28,15 +28,15 @@ REFERENCE = Path.home() / "torchcor_data" / "input" / "mechanics" / "biventricle
 RESOLUTIONS = ("coarse", "fine")
 #: Its facet markers, from ``cardiac_benchmark``'s ``BiVGeometry``.
 SURFACES = {10: "base", 20: "rv", 30: "lv", 40: "epi"}
-#: How DOLFIN numbers the edges of a tetrahedron, which is the order the
-#: distributed fibre checkpoint stores its midside values in.  Verified rather
-#: than assumed: under any other order the field is discontinuous across
-#: shared edges, and under this one it agrees exactly.
+#: The local edge numbering of a tetrahedron in which the distributed fibre
+#: checkpoint stores its midside values.  Verified rather than assumed: under
+#: any other order the field is discontinuous across shared edges, and under
+#: this one it agrees exactly.
 UFC_EDGES = ((2, 3), (1, 3), (1, 2), (0, 3), (0, 2), (0, 1))
 
 
 def _read_checkpoint(path: Path, name: str, cells: np.ndarray, n_vertex: int):
-    """Nodal values of one quadratic vector field written by DOLFIN.
+    """Nodal values of one quadratic vector field from the HDF5 fibre checkpoint.
 
     The file stores, per cell, the thirty degrees of freedom of a quadratic
     vector element grouped by component.  The field is continuous, so each

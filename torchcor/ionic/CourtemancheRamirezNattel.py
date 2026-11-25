@@ -105,7 +105,7 @@ class CourtemancheRamirezNattel:
         self.maxIpCa = 0.275
         self.maxIup = 0.005
 
-        # Cai_TableIndex
+        # Column indices of the Cai lookup table
         self.carow_1_idx = 0
         self.carow_2_idx = 1
         self.carow_3_idx = 2
@@ -113,7 +113,7 @@ class CourtemancheRamirezNattel:
         self.f_Ca_rush_larsen_A_idx = 4
         self.Cai_NROWS = 5
 
-        # V_TableIndex
+        # Column indices of the V lookup table
         self.GKur_idx = 0
         self.INaK_idx = 1
         self.IbNa_idx = 2
@@ -148,13 +148,13 @@ class CourtemancheRamirezNattel:
         self.xs_rush_larsen_B_idx = 31
         self.V_NROWS = 32
 
-        # fn_TableIndex
+        # Column indices of the fn lookup table
         self.u_rush_larsen_A_idx = 0
         self.v_rush_larsen_A_idx = 1
         self.v_rush_larsen_B_idx = 2
         self.fn_NROWS = 3
 
-        # Cai_TableParam
+        # Cai lookup table: range, resolution and index bounds
         self.Cai_T_mn = 3e-4
         self.Cai_T_mx = 30.0
         self.Cai_T_res = 3e-4
@@ -162,7 +162,7 @@ class CourtemancheRamirezNattel:
         self.Cai_T_mn_idx = 0
         self.Cai_T_mx_idx = int((self.Cai_T_mx - self.Cai_T_mn) * self.Cai_T_step) - 1
 
-        # V_TableParam
+        # V lookup table: range, resolution and index bounds
         self.V_T_mn = -200.
         self.V_T_mx = 200.
         self.V_T_res = 0.1
@@ -170,7 +170,7 @@ class CourtemancheRamirezNattel:
         self.V_T_mn_idx = 0.
         self.V_T_mx_idx = int((self.V_T_mx - self.V_T_mn) * self.V_T_step) - 1
 
-        # fn_TableParam
+        # fn lookup table: range, resolution and index bounds
         self.fn_T_mn = -2e-11
         self.fn_T_mx = 10.0e-11
         self.fn_T_res = 2e-15
@@ -183,7 +183,7 @@ class CourtemancheRamirezNattel:
         self.V_tab = torch.tensor([1.0])
         self.fn_tab = torch.tensor([1.0])
 
-        # 19 states variables
+        # 19 state variables
         self.Ca_rel = torch.tensor([self.Ca_rel_init])
         self.Ca_up = torch.tensor([self.Ca_up_init])
         self.Cai = torch.tensor([self.Cai_init])
@@ -353,7 +353,7 @@ class CourtemancheRamirezNattel:
         self.fn_tab = fn_tab
 
     def calcium(self):
-        """Cytosolic calcium now (uM), for a contraction model."""
+        """Cytosolic calcium at the current step (uM), read by a contraction model."""
         return self.Cai
 
     def initialize(self, n_nodes: int):
@@ -388,7 +388,7 @@ class CourtemancheRamirezNattel:
         V_row = self.interpolate(V, self.V_tab, self.V_T_mn, self.V_T_mx, self.V_T_res, self.V_T_step, self.V_T_mx_idx)
         Cai_row = self.interpolate(self.Cai, self.Cai_tab, self.Cai_T_mn, self.Cai_T_mx, self.Cai_T_res, self.Cai_T_step, self.Cai_T_mx_idx)
 
-        # Compute storevars and external modvars
+        # Ionic currents and Iion
         E_K = (((self.R*self.T)/self.F)*(torch.log((self.Ko/self.Ki))))
         ICaL = (((V_row[:, self.vrow_29_idx]*self.d)*self.f)*self.f_Ca)
         IKACh = (((self.GACh*(10.0/(1.0+(9.13652/(pow(self.ACh,0.477811))))))*(0.0517+(0.4516/(1.0+(torch.exp(((V+59.53)/17.18))))))) * (V - E_K))
@@ -407,7 +407,7 @@ class CourtemancheRamirezNattel:
         Ito = ((((vrow_13*self.oa)*self.oa)*self.oa)*self.oi)
         Iion = INa+IK1+Ito+IKur+IKr+IKs+ICaL+IpCa+INaCa+V_row[:, self.IbNa_idx]+V_row[:, self.INaK_idx]+IKACh
 
-        # Complete Forward Euler Update
+        # Forward Euler update
         Itr = ((self.factorGtr * (self.Ca_up - self.Ca_rel)) / self.tau_tr)
         Irel = ((((((self.factorGrel*self.u)*self.u)*self.v)*self.k_rel)*self.w)*(self.Ca_rel-(Cai_row[:, self.conCa_idx])))
         dIups = (Cai_row[:, self.carow_1_idx] - ((self.maxIup / self.maxCaup) * self.Ca_up))
@@ -421,7 +421,7 @@ class CourtemancheRamirezNattel:
         self.Cai = self.Cai+diff_Cai*self.dt
         self.Ki = self.Ki+diff_Ki*self.dt
 
-        # Complete Rush Larsen Update
+        # Rush-Larsen update of the gating variables
         fn = ((self.C_Fn1*Irel) - (self.C_Fn2 * (ICaL - (0.4 * INaCa))))
         fn_row = self.interpolate(fn, self.fn_tab, self.fn_T_mn, self.fn_T_mx, self.fn_T_res, self.fn_T_step, self.fn_T_mx_idx)
 

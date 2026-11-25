@@ -287,16 +287,13 @@ def _relax_faces(out, T, face):
     which is solved directly.  ``q = u.A^-1 u < 1`` is the causality condition:
     the front cannot cross the face faster than it travels along it.
 
-    This is the standard algebraic constrained-simplex update.  The earlier
-    fixed-point iteration restarted a fixed eight-step approximation on every
-    global sweep, so the answer depended on element ordering and outer
-    convergence did not imply an accurate local minimum.
+    This is the standard algebraic constrained-simplex update: a closed-form
+    local minimum, independent of element ordering.
 
     Only points strictly inside the face are kept; the boundary is covered by
-    the edge updates, which also provide the vertex fallbacks.  Note the
+    the edge updates, which also provide the vertex fallbacks.  The
     stationary-point form never divides by a difference of individual source
-    times, so it avoids the equal-time special case that the equivalent
-    upstream implementation gets wrong.
+    times, so equal source times need no special case.
     """
     (tgt, s0, s1, s2), (a11, a12, a22, b1, b2, c0, det) = face
     t0, t1, t2 = T[s0], T[s1], T[s2]
@@ -323,14 +320,12 @@ def _relax_faces(out, T, face):
 def fim_eikonal(edge, face, seed_time, tol=1e-3, max_iter=100000, verbose=True):
     """Fast Iterative Method for the anisotropic eikonal equation.
 
-    Sweeps the local updates to convergence and returns the arrival times, with
-    ``nan`` at nodes the front never reaches.  Those two ways of not having a
-    time are different and are reported differently: a node the front cannot
-    reach is geometry -- an isolated island of mesh, or one with no seed -- and
-    is a legitimate ``nan``, whereas running out of sweeps means the times that
-    *are* finite have not settled yet, and is an error.  Returning a partial map
-    silently would let the reaction stage fire cells at arrival times that are
-    still moving.
+    Sweeps the local updates (Jacobi passes) until the largest change is below
+    ``tol`` (ms) and returns the arrival times, with ``nan`` at nodes the front
+    never reaches (an isolated part of the mesh, or one with no seed).  Running
+    out of ``max_iter`` sweeps raises instead: the finite times have not
+    settled, and a partial map would let the reaction stage fire cells at
+    arrival times that are still moving.
     """
     T = seed_time.clone()
     start = time.time()
@@ -474,13 +469,13 @@ class ReactionEikonal(Monodomain):
 
     `eikonal_AT` is the *prescribed* arrival-time field the eikonal model
     solved for -- when each cell is told to fire.  It is not a measured local
-    activation time: the voltage-derived LAT, which `activation_map` computes
+    activation time: the voltage-derived LAT, which `compute_activation_map` computes
     from the Vm history, is an output of the reaction stage and will differ from
-    the prescribed field by the foot's rise time.  Compare like with like.
+    the prescribed field by the foot's rise time.
 
     ``calcium_getter(model)`` optionally reads current cytosolic calcium in
     micromolar for contraction callbacks. Supply it for a user-defined ionic
-    model or another calcium convention; the ionic model itself is unchanged.
+    model or another calcium convention; it does not modify the ionic model.
     """
 
     def __init__(self, ionic_models, T, dt, diffusion=False,
@@ -739,13 +734,12 @@ class ReactionEikonal(Monodomain):
 
     # ----- driver ----- #
     def _snapshot_stride(self, snapshot_interval):
-        """Time steps between saved frames, or an explanation of why there are none.
+        """Time steps between saved frames.
 
-        The driver can only save on a step boundary, so the interval has to be
-        a whole number of steps.  The original truncated -- 0.75 ms at dt = 0.5
-        became one step, 0.5 ms -- and any timing derived from the frames was
-        then wrong by 50%; an interval below dt truncated to zero and the modulo
-        raised ZeroDivisionError.
+        Frames are saved on step boundaries, so ``snapshot_interval`` must be a
+        positive whole number of steps; any other value raises rather than
+        being truncated, which would shift every frame time (0.75 ms at
+        dt = 0.5 ms would become 0.5 ms).
         """
         stride = snapshot_interval / self.dt
         if not (snapshot_interval > 0.0 and abs(stride - round(stride)) < 1e-9):
@@ -758,9 +752,7 @@ class ReactionEikonal(Monodomain):
         """The single beat schedule every stimulus has to share.
 
         Arrival times are propagated once and repeated, so one period and count
-        describe the whole run.  Stimuli that disagree cannot be represented:
-        the original silently adopted the first one's schedule and ran the rest
-        on it.
+        describe the whole run; stimuli with differing schedules raise.
         """
         schedules = {(stim.period, stim.count) for stim in self.stimuli.stimulus_list}
         if len(schedules) > 1:
@@ -798,9 +790,8 @@ class ReactionEikonal(Monodomain):
         self.result_path = Path(result_path) if result_path is not None else None
         self.snapshot_interval = snapshot_interval
 
-        # 1. eikonal activation times.  A field already solved standalone is
-        #    reused, but only if it was solved at least as tightly as asked for
-        #    now -- a tighter request must not be answered with a looser answer.
+        # 1. eikonal activation times.  A field already solved is reused only
+        #    if it was solved to a tolerance at least as tight as eikonal_tol.
         if self.eikonal_AT is None or self._eikonal_solved_tol > eikonal_tol:
             self.eikonal_activation_times(tol=eikonal_tol, max_iter=eikonal_max_iter, verbose=verbose)
 

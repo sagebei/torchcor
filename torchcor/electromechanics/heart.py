@@ -464,8 +464,8 @@ class CavityMechanics:
     def begin_step(self, dt, time):
         """Start a dynamic step ending at ``time``; quasi-statics passes the fields per solve."""
         if self.dynamic is not None:
-            # What the accepted state left in the material, for restore(); a
-            # failed step may leave its own fields there, the first step too.
+            # Snapshot the material's active fields for restore(): a failed
+            # trial leaves its own fields in the material.
             c = self.coupling
             self._start_fields = tuple(None if f is None else f.clone()
                                        for f in (c.tension, c.stiffness, c.reference_stretch))
@@ -638,7 +638,9 @@ class ElectromechanicsRunner:
     A step that fails is redone from the accepted state as two half steps, at
     most ``max_halvings`` times over (see :meth:`_advance`).
 
-    ``circulation_time`` converts a mechanics interval to circulation time.
+    ``circulation_time`` multiplies each mechanics interval to give the
+    circulation's time step in its own unit (e.g. 1e-3 for ms to s); the
+    circulation runs on the heart's clock.
     ``active_nodes`` masks calcium to nodes that have a cell model.
     ``after_mechanics(t, iterations, converged)`` and ``after_step(t, vm,
     calcium)`` are the caller's output hooks; ``log`` receives messages.
@@ -689,8 +691,8 @@ class ElectromechanicsRunner:
 
         A failed step leaves the accepted state untouched (:meth:`CavityPressures.step`
         restores it), so it can be retried from there in two steps of half the
-        length, recursively -- the increment cutback finite-element codes apply
-        to a failed increment (Abaqus, FEBio).  The active tension and stiffness
+        length, recursively -- the standard increment cutback of nonlinear
+        finite-element solvers.  The active tension and stiffness
         are linear in time across the step, from the last accepted ones to
         ``active``.  The reference stretch of the stabilized active stress
         (``heart.active["stretch"]``) is the one the tension was computed for, so

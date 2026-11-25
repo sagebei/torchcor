@@ -343,7 +343,6 @@ def compute_plot_displacement_monoventricular(
     plt.legend(loc="best", fancybox=True, shadow=True)
     fig.tight_layout()
     fig.savefig(filename.as_posix(), bbox_inches="tight", dpi=120)
-    # plt.show()
 
 
 def compute_plot_displacements_biventricular(
@@ -395,7 +394,6 @@ def compute_plot_displacements_biventricular(
     axs[2, 2].legend(loc="best", fancybox=True, shadow=True)
     fig.tight_layout()
     fig.savefig(filename.as_posix(), bbox_inches="tight", dpi=120)
-    # plt.show()
 
 
 def compute_plot_displacements_p1_vs_p2_biventricular(
@@ -485,7 +483,6 @@ def compute_plot_displacements_p1_vs_p2_biventricular(
     axs[2, 2].legend(loc="best", fancybox=True, shadow=True)
     fig.tight_layout()
     fig.savefig(filename.as_posix(), bbox_inches="tight", dpi=120)
-    # plt.show()
 
 
 def compute_statistics(

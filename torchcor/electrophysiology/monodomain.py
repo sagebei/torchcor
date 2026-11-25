@@ -116,7 +116,7 @@ class Monodomain:
         self.M = M.to(device=self.device, dtype=self.dtype)
 
         if self.mass_lumping:
-            # Replace the consistent mass matrix with its lumped (row-sum)
+            # Replace the consistent mass matrix by its row-sum diagonal.
             Mc = self.M.coalesce()
             rowsum = torch.sparse.sum(Mc, dim=1).to_dense()
             idx = torch.arange(self.n_nodes, device=self.device)
@@ -400,7 +400,7 @@ class Monodomain:
     def vm_to_igb(self, Vm, filename: str = "Vm.igb"):
         self.result_path.mkdir(parents=True, exist_ok=True)
         
-        data = Vm.cpu().numpy().astype(np.float32)  #ntXnx
+        data = Vm.cpu().numpy().astype(np.float32)  # (nt, nx)
         
         header = {'x':self.n_nodes, 'y':1, 'z':1,
                   't': data.shape[0], 
@@ -435,11 +435,11 @@ class Monodomain:
         Solves the pseudo-bidomain elliptic problem  K_ie phi_e = -K_i Vm  per
         time frame, where K_ie is assembled with (sigma_i + sigma_e) and K_i with
         sigma_i, gauged to zero mean (the operator is singular up to a constant).
-        This is the standard pseudo-bidomain recovery of phi_e.
 
         Requires bidomain conductivities (il, it, el, et).  Pass ``Vm`` directly
         or leave it ``None`` to load ``result_path/Vm.pt``.  Returns the
-        ``(T, N_nodes)`` phi_e field (also saved to ``result_path/Phi_e.pt``).
+        ``(T, N_nodes)`` phi_e field, also saved to ``result_path/Phi_e.pt``
+        when ``result_path`` is set.
         """
         if self.sigma_i is None or self.sigma_e is None:
             self.sigma_i, self.sigma_e, self.sigma_m = self.conductivity.calculate_sigma(self.fibres)

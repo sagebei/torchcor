@@ -180,9 +180,9 @@ class MeshWriter:
 
     def write(self, nodes, elems, fibres=None, unit_conversion=1000):
         """
-        nodes:   (N, 3) float
+        nodes:   (N, 3) float, multiplied by unit_conversion when written
         elems:   Elems object
-        fibres:  (M, 3) float (optional, typically for volume meshes)
+        fibres:  (M, 3) float, one direction per element (optional; .lon is written only if given)
         """
         self.mesh_dir.mkdir(parents=True, exist_ok=True)
 
@@ -230,10 +230,7 @@ if __name__ == "__main__":
     import time
     start_time = time.time()
     reader = MeshReader("/home/bzhou6/Data/atrium/Case_1")
-    # reader = MeshReader("/home/bzhou6/Data/ventricle/")
     reader.read_nodes()
     reader.read_elems()
     reader.read_fibres()
     print(time.time() - start_time)
-
-    # print(reader.nodes[0], reader.elems.Tr[0], reader.regions[0], reader.fibres[0])

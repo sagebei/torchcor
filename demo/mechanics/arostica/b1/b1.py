@@ -10,8 +10,8 @@ pressure schedules, and the two material points it tracks.  The mechanics --
 Holzapfel-Ogden law, Robin support, Kelvin-Voigt viscosity, generalized-alpha
 time integration -- is the library's.
 
-    python b1.py --device cuda:0                 # the standard step 1 case
-    python b1.py --case active --mesh 2 12 24
+    python -m demo.mechanics.arostica.b1.b1 --device cuda:0     # all six cases
+    python -m demo.mechanics.arostica.b1.b1 --case active        # one case
 """
 
 import argparse
@@ -54,11 +54,11 @@ CASES = ("passive", "active", "both", "A", "B", "C")
 #: Section 3.3.1: the two tracked material points [m].
 PROBES = {"p0": (0.025, 0.03, 0.0), "p1": (0.0, 0.03, 0.0)}
 DURATION = 1.0
-#: Generalized-alpha parameters of the reference implementation.  Simula's
-#: ``problem.py`` sets ``alpha_m = 0.2`` and ``alpha_f = 0.4`` directly, which
-#: is a spectral radius of 2/3, and the paper's table 10 lists the same pair
-#: for that group.  ``DynamicSolver`` derives both from the radius, so this is
-#: the value that reproduces them.
+#: Generalized-alpha parameters of the reference implementation, which sets
+#: ``alpha_m = 0.2`` and ``alpha_f = 0.4`` directly -- a spectral radius of
+#: 2/3; the paper's table 10 lists the same pair for that group.
+#: ``DynamicSolver`` derives both from the radius, so this is the value that
+#: reproduces them.
 RHO_INFINITY = 2.0/3.0
 
 
@@ -139,7 +139,7 @@ def solve_b1(case="both", step2=None, dt=1.0e-3, device=None, verbose=True,
     given, which is what the published comparison is against.  ``structured``
     takes ``(nt, nu, nv)`` divisions and builds a hexahedral mesh of the same
     domain instead; that is a second discretisation for comparison, and it
-    does not reproduce the published results (see BENCHMARK_STATUS.md §4.2).
+    does not reproduce the published results.
     """
     if step2 and case != "both":
         raise ValueError(

@@ -24,8 +24,7 @@ The pressure is a *follower* load: it turns with the deformed surface and
 scales with its area.  The benchmark quantity is the deformed ``z`` of the
 point ``(10, 0.5, 1)`` -- figure 3 of the paper.
 
-Reference: S. Land *et al.*, *Proc. R. Soc. A* **471**: 20150641 (2015),
-``../resources/benchmark.pdf``.
+Reference: S. Land *et al.*, *Proc. R. Soc. A* **471**: 20150641 (2015).
 """
 
 from dataclasses import dataclass, field
@@ -64,7 +63,7 @@ MESHES = [(10, 1, 1), (20, 2, 2), (30, 3, 3), (40, 4, 4), (60, 6, 6)]
 CONSENSUS_TIP_Z = 4.17                    # figure 3, mm
 SUBMISSION_SPREAD = (4.151, 4.185)        # converged submissions, figure 3
 MIDLINE_END = (9.385, 3.690)              # figure 4b, deformed end of the line
-#: Figure 5, consensus strain (%) along the mid-line, LifeV outlier excluded.
+#: Figure 5, consensus strain (%) along the mid-line, one outlying code excluded.
 #: Digitised from the printed figure, so indicative only.
 STRAIN = {
     "x": [-0.155, -0.100, -0.072, -0.036, -0.017, -0.006, 0.000, 0.003, 0.005],
@@ -96,9 +95,9 @@ def solve_beam(divisions=(40, 4, 4), order: int = 2, device=None,
     order, so that the prescribed active stress survives the volumetric split
     instead of being projected by it.
     """
-    # kappa = 100 is measured, not derived.  FEBio's rule for this benchmark
-    # (kappa = 100 x C x b_max = 1600 here) assumes a direct linear solver,
-    # where the penalty costs nothing; with an iterative solve it sets the
+    # kappa = 100 is chosen empirically, not derived.  A common rule for this
+    # benchmark (kappa = 100 x C x b_max = 1600 here) assumes a direct linear
+    # solver, where the penalty costs nothing; with an iterative solve it sets the
     # condition number, and on this beam kappa = 1600 cannot be solved at
     # all by block-Jacobi CG, kappa = 400 needs twelve cutbacks, kappa = 100
     # needs none.  The converged answer does not depend on it.

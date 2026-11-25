@@ -6,7 +6,9 @@ nodes; for the one cell :class:`~torchcor.electrophysiology.PrePace` drives, a
 arithmetic.  :class:`CellProgram` traces the model's own ``differentiate``
 (and its calcium) once, writes the traced graph as straight-line C, wraps it in
 a loop over the steps of a beat and compiles it, so a beat runs in C with the
-same updates, in the same order, as PrePace's Python loop.  Lookup tables are
+same updates, in the same order, as stepping the model from Python: forward
+Euler on the voltage, ``V += dt * dV/dt`` (plus ``dt * stimulus`` during the
+pulse), and the model's own updates of the other states.  Lookup tables are
 passed to the C code unchanged; the model itself is not modified.
 
     vm = model.initialize(1)
@@ -192,7 +194,8 @@ def _promote(*ctypes):
 
 
 class CellProgram:
-    """One cell of an ionic model, compiled to C: whole beats of PrePace's updates.
+    """One cell of an ionic model, compiled to C, advanced a beat (or any number
+    of steps) per call.
 
     Parameters
     ----------

@@ -3,8 +3,8 @@ import os
 
 def elemCode(elemName : str) -> str:
     '''
-    elemcode(elemName) converts the the PDEnsorflow elemName
-    into the .elem file element name.
+    elemCode(elemName) converts an element-type key ('Trias', 'Tetras', ...)
+    into the .elem element code ('Tr', 'Tt', ...).
     '''
     code_to_elem={ 'Edges': 'Cx',
                    'Trias': 'Tr',
@@ -18,10 +18,9 @@ def elemCode(elemName : str) -> str:
 
 
 class CarpMeshWriter:
-    """ 
-    class CarpMeshWriter: utility to write a mesh in .pts/.elem/.lon files
-    It requires a mesh object as input and writes the .pts/.elem/.lon files
-    (.pts, .elem and .lon) as the output ( needs a prefix, with the path)
+    """
+    Writes a mesh to .pts, .elem and .lon files sharing a path prefix.  The
+    mesh object must provide Pts(), Elems() and Fibres().
     """
     def __init__(self):
         self.__Mesh   = None
@@ -41,8 +40,8 @@ class CarpMeshWriter:
 
     def writeMesh(self,fprefix : str):
         """
-        writeMesh(fprefix): writes the mesh in .pts/.elem/.lon files, using fprefix as the prtefix.
-        The prefix must contain the path.
+        writeMesh(fprefix): writes the mesh to fprefix.pts, fprefix.elem and fprefix.lon,
+        creating the directory of fprefix if needed.
         """
         try:
             fdir  = os.path.split(fprefix)[0]
@@ -92,7 +91,7 @@ class CarpMeshWriter:
                         fe.write(row)
 
     def __write_carp_fibers(self,prefix : str):
-        ''' writes the fibers (.lon file)'''    
+        ''' writes the fibers (.lon file; header 1 for 3 columns, 2 otherwise)'''    
         Fibres = self.__Mesh.Fibres()
         if Fibres.shape[1]==3:
             fformat = 1

@@ -21,7 +21,7 @@ from study import MESH
 DT = 0.02                 # ms, electrophysiology and contraction
 BLOCKED = 1e-5            # mm/ms: passive tissue does not conduct
 
-#: Our names for the state files' and parameter strings' names.
+#: State-file and parameter-string names -> the model attribute names.
 TOMEK = {"Ca_i": "Cai", "cai": "Cai_mM", "ki": "Ki", "nai": "Nai", "a": "aa",
          "beta_1": "beta_1_", "cao": "Cae", "ko": "Ke", "nao": "Nae"}
 COURTEMANCHE = {"g_Na": "GNa", "g_to": "Gto", "g_CaL": "GCaL", "g_Kr": "GKr", "g_Ks": "GKs",

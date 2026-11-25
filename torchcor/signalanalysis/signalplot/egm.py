@@ -7,8 +7,6 @@ from typing import Optional, TYPE_CHECKING
 if TYPE_CHECKING:
     from signalanalysis.signalanalysis.egm import Egm
 
-# plt.style.use('seaborn')
-
 
 def plot_signal(data: "Egm",
                 i_plot: Optional[int] = None,
@@ -20,22 +18,22 @@ def plot_signal(data: "Egm",
                 plot_qrsd: bool = False):
     """General use function to plot EGM data with flags for various markers as required
 
-    Will plot the unipolar and bipolar EGM signals on the same figure, and if requested, also the RMS trace at
-    the same time.
+    Will plot the unipolar and bipolar EGM signals on the same figure, and if requested, also the squared bipolar
+    signal.
 
     Parameters
     ----------
-    data : signalanalysis.signalanalysis.egm.Egm
+    data : torchcor.signalanalysis.signalanalysis.egm.Egm
         EGM data
     i_plot : int, optional
-        Which signal from the data to plot, default=random
+        Which signal from the data to plot, default=a random signal with at least one beat
     plot_bipolar_square : bool, optional
         Whether to plot the squared bipolar data on the figure as well, default=False
     plot_markers : bool, optional
         Whether to plot all the various markers available, i.e. will set plot_peaks, plot_at, etc., to True,
         default=False
     plot_peaks, plot_at, plot_rt, plot_qrsd : bool, optional
-        Whether to plot the points of the bipolar peak/AT/RT/QRSd on the figure, default=False
+        Whether to mark the bipolar peaks/AT/RT on the figure, or shade the QRS interval, default=False
 
     Returns
     -------

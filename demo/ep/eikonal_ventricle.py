@@ -1,11 +1,11 @@
-"""Reaction-eikonal on a biventricular mesh, matching
-benchmark/opencarp/reaction_eikonal/parameters.par.
+"""Reaction-eikonal on a biventricular mesh, matching the parameter file of the
+reference reaction-eikonal benchmark run.
 
     python demo/ep/eikonal_ventricle.py [--re-plus] [--ms N]
 
---re-plus is RE+ (openCARP dream.solve = 1, its +F re_plus.par); the default is
-RE-.  --ms N shortens the run, as openCARP's -tend N does.  Compare the two with
-benchmark/opencarp/reaction_eikonal/compare.py.
+--re-plus runs RE+ (dream.solve = 1, the benchmark's re_plus.par); the default
+is RE-.  --ms N ends the run at N ms (tend = N).  The benchmark's compare.py
+compares the result with the reference run.
 """
 
 import sys
@@ -18,7 +18,7 @@ from torchcor.ionic import TenTusscherPanfilov
 from torchcor.electrophysiology import ReactionEikonal
 
 tc.set_device("cuda:0")
-dtype = tc.float64                              # openCARP is double precision
+dtype = tc.float64                              # double precision, as the reference run
 dt = 0.01                                       # ms
 snapshot_interval = 1                           # ms
 simulation_time = 500.0                         # ms

@@ -9,8 +9,8 @@
   these in one call) and :func:`write_pvd` (a load-step or time collection).
 * :func:`render_deformation`: reference and deformed shapes as a PNG.
 
-High-order cells are written as ``p ** 3`` linear sub-hexahedra, which any
-ParaView renders.
+High-order cells are written as their ``p ** 3`` linear sub-cells
+(``mesh.linear_cells()``), which any VTK reader renders.
 """
 
 from __future__ import annotations

@@ -11,13 +11,13 @@ simulation_time = 500
 # time interval
 dt = 0.01
 
-# Load in the ionic model, such as MitchellSceaffer, CourtemancheRamirezNattel, or TenTussherPanfilov
+# The ionic model, e.g. ModifiedMS2v (Mitchell-Schaeffer), CourtemancheRamirezNattel or TenTusscherPanfilov
 im = CourtemancheRamirezNattel(dt, dtype=dtype)
 
 case_name = "Case_18"
 mesh_dir = Path.home() / "torchcor_data" / "input" / "ep" / "atrium"
 
-# 1. Initialise the Mondomain model
+# 1. Initialise the Monodomain model
 simulator = Monodomain(ionic_models=[im], T=simulation_time, dt=dt, dtype=dtype)
 # 2. Load in the mesh files (.pts .elem .lon)
 simulator.load_mesh(path=mesh_dir, unit_conversion=1000)
@@ -35,7 +35,7 @@ snapshot_interval = 1
 Vm = simulator.solve(a_tol=1e-5,              # absolute tolerance
                      r_tol=1e-5,              # relative tolerance
                      max_iter=100,            # maximum number of iterations for each CG calculation
-                     snapshot_interval=snapshot_interval,     # save the soluation after every 1 ms
+                     snapshot_interval=snapshot_interval,     # save the solution every 1 ms
                      verbose=True,
                      result_path="./monodomain_atrium")  # the folder in which the results are saved
 
@@ -50,6 +50,6 @@ RTs = simulator.compute_repolarization_map(Vm=Vm,
                                            threshold=-70)
 print("RTs: ", RTs.min().item(), RTs.cpu().max().item(), flush=True)
 
-# simulator.vm_to_vtk(Vm=Vm, step=10)
+# Optional VTK output of every 10th snapshot: simulator.vm_to_vtk(Vm=Vm, step=10)
 
 

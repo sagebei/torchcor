@@ -1,6 +1,6 @@
 """
 Render a publication-quality 12-lead ECG (clinical graph-paper style) from the
-`torchcor_ecg.npz` written by run_ecg.py.  No comparison -- just torchcor's ECG.
+`torchcor_ecg.npz` written by run_ecg.py: TorchCor's ECG alone, no comparison.
 """
 import numpy as np
 import matplotlib

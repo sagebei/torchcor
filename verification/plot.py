@@ -1,6 +1,6 @@
 import matplotlib.pyplot as plt
 
-# Raw data as lines
+# Output of manufactured_2d.py: dt, dx and the relative L2 error
 raw = """
 dt=0.05 dx=0.0125 0.001519944770561091
 dt=0.05 dx=0.00625 0.0017595372395498268
@@ -65,21 +65,15 @@ ax.set_yscale("log")
 # Labels
 ax.set_xlabel("Time step size $\\Delta t$")
 ax.set_ylabel("Relative $L^2$ error")
-# ax.set_title("Convergence behaviour for (dt, dx)")
 
 # Legend
 ax.legend(frameon=False, fontsize=15)
-
-# Spines: remove top/right, thicken bottom/left
-# ax.spines["top"].set_visible(False)
-# ax.spines["right"].set_visible(False)
 
 # Ticks: outward direction, minor ticks on
 ax.tick_params(direction="out", length=6, width=1, which="major")
 ax.tick_params(direction="out", length=3, width=1, which="minor")
 ax.minorticks_on()
 
-# ymin, ymax = ax.get_ylim()
 ax.set_yticks([1e-4, 1e-3])
 xmin, xmax = ax.get_xlim()
 print(xmin, xmax)

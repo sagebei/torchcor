@@ -299,9 +299,7 @@ class TWorld:
         self.zk = 1.
         self.zna = 1.
 
-        # 0 lookup tables
-
-        # 92 states variables
+        # 92 state variables
         self.C0 = torch.tensor([self.C0_init])
         self.C1 = torch.tensor([self.C1_init])
         self.C2 = torch.tensor([self.C2_init])
@@ -401,8 +399,8 @@ class TWorld:
                 fullgraph=True,
                 options={"triton.cudagraphs": False},
             )
-        # the initial membrane voltage and state variables, in the units the model
-        # integrates them in: initialize() starts every cell from these values
+        # initial membrane voltage and state variables as stored between steps (Cai in uM;
+        # differentiate() integrates it in mM): initialize() starts every cell from these values
         self.state_values = {"V": self.V_init, "C0": self.C0_init, "C1": self.C1_init,
                              "C2": self.C2_init, "Cai": self.Cai_init * 1e3, "Cli": self.Cli_init,
                              "I": self.I_init, "Ki": self.Ki_init, "Nai": self.Nai_init,
@@ -473,7 +471,7 @@ class TWorld:
         pass
 
     def calcium(self):
-        """Cytosolic calcium now (uM), for a contraction model."""
+        """Cytosolic calcium at the current step (uM), read by a contraction model."""
         return self.Cai
 
     def initialize(self, n_nodes: int):
@@ -579,7 +577,7 @@ class TWorld:
     def differentiate(self, V):
         self.Cai = self.Cai * 1e-3
 
-        # Compute storevars and external modvars
+        # Ionic currents and Iion
         Afcaf = (0.3+(0.6/(1.+(torch.exp(((V-(9.24247))/27.96201))))))
         Afs = (1.-(self.Aff))
         ECaj = (((self.R*self.T)/(self.zca*self.F))*(torch.log((self.Cae/self.caj))))
@@ -830,7 +828,7 @@ class TWorld:
         INa_tot_sl = (((((INasl+INaLsl)+INabsl)+(3.*INaCa_i))+(3.*INaKsl))+ICaNa_sl)
         Iion = (((((INa_tot_junc+INa_tot_sl)+ICa_tot_junc)+ICa_tot_sl)+IK_tot)+ICl_tot)
 
-        # Complete Forward Euler Update
+        # Forward Euler update
         A = ((self.TOT_A*self.dr)/(((1.-(self.dr))*self.wfrac)+self.dr))
         Bmax_CaM = ((0.024/1.1) if (self.sex==1.) else ((0.024*1.1) if (self.sex==2.) else 0.024))
         CaMKIILeakMultiplier = (1.+(2.*self.camk_f_RyR))
@@ -1017,7 +1015,7 @@ class TWorld:
         nca_new = self.nca+diff_nca*self.dt
         nca_i_new = self.nca_i+diff_nca_i*self.dt
 
-        # Complete Rush Larsen Update
+        # Rush-Larsen update of the gating variables
         P_tau_0 = (26.+(9.*kPKA_IKs))
         P_tau_max = (40.+(4.*kPKA_IKs))
         ah = (torch.where((V>=-40.), 0., (0.057*(torch.exp(((-(V+80.))/6.8))))))
@@ -1203,7 +1201,7 @@ class TWorld:
         ytos_new = ytos_rush_larsen_A+ytos_rush_larsen_B*self.ytos
         ytos_p_new = ytos_p_rush_larsen_A+ytos_p_rush_larsen_B*self.ytos_p
 
-        # Complete RK4 Update
+        # RK4 update, stage 1
         Bmax_Csqn = ((1.3655214e-1*vmyo)/vsr)
         RIcleft = ((((1.-(self.ryr_R))-(self.ryr_O))-(self.ryr_I))-(self.ryr_CaRI))
         RIcleft_p = ((((1.-(self.ryr_R_p))-(self.ryr_O_p))-(self.ryr_I_p))-(self.ryr_CaRI_p))
@@ -1554,7 +1552,7 @@ if __name__ == "__main__":
     import matplotlib.pyplot as plt
     import numpy as np
     dt = 0.01
-    dt_imp = float(np.float32(dt))   # limpet keeps the IMP time step in a float
+    dt_imp = float(np.float32(dt))   # single-precision time step, as in the reference implementation
     stimulus = 20
     device = torch.device(f"cuda:0" if torch.cuda.is_available() else "cpu")
     ionic = TWorld(cell_type="ENDO", 

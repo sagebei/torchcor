@@ -3,8 +3,8 @@ from time import time
     
 def elemDeCode(elemName: str) -> str:
     '''
-    elemDecode(elemName) converts the .elem file element name ElemName
-    into the PDEnsorflow elem name.
+    elemDeCode(elemName) converts a .elem element code ('Tr', 'Tt', ...)
+    into the element-type key used by the reader ('Trias', 'Tetras', ...).
     '''
     elem_to_code={ 'Cx': 'Edges',
                    'Tr': 'Trias',
@@ -19,12 +19,10 @@ def elemDeCode(elemName: str) -> str:
 
 
 class CarpMeshReader:
-    """ 
-    class CarpMeshReader: utility to read a mesh in .pts/.elem/.lon files
-    It requires files .pts, .elem and .lon
-    Provided a prefix (with the path), this class reads 
-    these files and fills in the entities that describe the mesh.
-    NOTE: this DOES NOT provide a final domain.
+    """
+    Reads a mesh from the .pts, .elem and .lon files sharing a path prefix
+    into points, elements (per element type) and fibres.  It only parses the
+    files; it does not build a simulation domain.
     """
     
     def __init__(self):
@@ -61,7 +59,9 @@ class CarpMeshReader:
     
     def Elems(self) -> dict:
         """function Elems()
-        Returns the entire dict of elements
+        Returns the dict of element arrays keyed by element type ('Trias',
+        'Tetras', ...); a type absent from the mesh maps to None.  Each row
+        holds the node indices followed by the region ID.
         """
         return(self.__Elems)
 
@@ -71,7 +71,7 @@ class CarpMeshReader:
     def read(self,fsuffix: str):
         """
         function read(fsuffix)
-        This function reads a mesh in .pts/.elem/.lon files and parses the contents 
+        Reads and parses fsuffix.pts, fsuffix.elem and fsuffix.lon.
         """
         self.__readPoints(fsuffix)
         self.__readElements(fsuffix)
@@ -148,7 +148,8 @@ class CarpMeshReader:
 
     def __readFibres(self,fsuffix: str):
         '''
-        This function reads the .lon file
+        This function reads the .lon file: 3 values per element (fibre) when
+        its header is 1, otherwise 6 (fibre and sheet).
         '''
     
         fibFname = '{}.lon'.format(fsuffix)

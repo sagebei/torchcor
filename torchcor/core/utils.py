@@ -21,7 +21,7 @@ def select_device():
     if num_gpus == 0:
         return torch.device("cpu")
 
-    # Get memory usage for each GPU
+    # Pick the GPU with the least memory allocated by this process
     min_usage = float('inf')
     best_device = None
 

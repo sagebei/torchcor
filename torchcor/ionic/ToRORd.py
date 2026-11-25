@@ -225,7 +225,7 @@ class ToRORd:
         # Parameters
         self.celltype = 1. if cell_type == "EPI" else 2. if cell_type == "MCELL" else 0.
 
-        # Cai_TableIndex
+        # Column indices of the Cai lookup table
         self.BCai_idx = 0
         self.IpCa_idx = 1
         self.Jupnp_idx = 2
@@ -234,7 +234,7 @@ class ToRORd:
         self.allo_i_idx = 5
         self.Cai_NROWS = 6
 
-        # V_TableIndex
+        # Column indices of the V lookup table
         self.AfCaf_idx = 0
         self.AfCas_idx = 1
         self.AiF_idx = 2
@@ -299,7 +299,7 @@ class ToRORd:
         self.xs2ss_idx = 61
         self.V_NROWS = 62
 
-        # Cai_TableParam  (float32, as LUT_alloc stores them)
+        # Cai lookup table: range, resolution and index bounds (float32-rounded, matching the reference implementation)
         self.Cai_T_mn = 9.999999974752427e-07
         self.Cai_T_mx = 0.009999999776482582
         self.Cai_T_res = 9.999999974752427e-07
@@ -307,7 +307,7 @@ class ToRORd:
         self.Cai_T_mn_ind = 1
         self.Cai_T_mx_ind = 10000
 
-        # V_TableParam  (float32, as LUT_alloc stores them)
+        # V lookup table: range, resolution and index bounds (float32-rounded, matching the reference implementation)
         self.V_T_mn = -1000.0
         self.V_T_mx = 1000.0
         self.V_T_res = 0.009999999776482582
@@ -319,7 +319,7 @@ class ToRORd:
         self.Cai_tab = torch.tensor([1.0])
         self.V_tab = torch.tensor([1.0])
 
-        # 42 states variables
+        # 42 state variables
         self.C1 = torch.tensor([self.C1_init])
         self.C2 = torch.tensor([self.C2_init])
         self.C3 = torch.tensor([self.C3_init])
@@ -369,8 +369,8 @@ class ToRORd:
                 fullgraph=True,
                 options={"triton.cudagraphs": False},
             )
-        # the initial membrane voltage and state variables, in the units the model
-        # integrates them in: initialize() starts every cell from these values
+        # initial membrane voltage and state variables as stored between steps (Cai in uM;
+        # differentiate() integrates it in mM): initialize() starts every cell from these values
         self.state_values = {"V": self.V_init, "C1": self.C1_init, "C2": self.C2_init,
                              "C3": self.C3_init, "CaMKt": self.CaMKt_init,
                              "Cai": self.Cai_init * 1e3, "Cajsr": self.Cajsr_init,
@@ -518,7 +518,7 @@ class ToRORd:
         self.V_tab = V_tab
 
     def calcium(self):
-        """Cytosolic calcium now (uM), for a contraction model."""
+        """Cytosolic calcium at the current step (uM), read by a contraction model."""
         return self.Cai
 
     def initialize(self, n_nodes: int):
@@ -601,7 +601,7 @@ class ToRORd:
         Vfrt_safe = torch.where(_at_zero, torch.full_like(Vfrt_safe, 1e-12), Vfrt_safe)
         Vffrt_safe = torch.where(_at_zero, torch.full_like(Vffrt_safe, 1e-12 * self.F), Vffrt_safe)
 
-        # Compute storevars and external modvars
+        # Ionic currents and Iion
         CaMKb = ((self.CaMKo*(1.-(self.CaMKt)))/(1.+(self.KmCaM/self.Cass)))
         EK = (((self.R*self.T)/(self.zK*self.F))*(torch.log((self.Ko/self.Ki))))
         EKs = (((self.R*self.T)/(self.zK*self.F))*(torch.log(((self.Ko+(self.PKNa*self.Nao))/(self.Ki+(self.PKNa*self.Nai))))))
@@ -718,7 +718,7 @@ class ToRORd:
         INaCa_ss = (((self.INaCa_fractionSS*Gncx)*allo_ss)*((self.zNa*JncxNa_ss)+(self.zCa*JncxCa_ss)))
         Iion = ((((((((((((((((((INa+INaL)+Ito)+ICaL)+ICaNa)+ICaK)+IKr)+IKs)+IK1)+INaCa_i)+INaCa_ss)+INaK)+INab)+IKb)+Cai_row[:, self.IpCa_idx])+ICab)+IClCa)+V_row[:, self.IClb_idx])+IKATP)
         
-        # Complete Forward Euler Update
+        # Forward Euler update
         BCajsr = (1./(1.+((self.csqnmax*self.Kmcsqn)/((self.Kmcsqn+self.Cajsr)*(self.Kmcsqn+self.Cajsr)))))
         BCass = (1./((1.+((self.BSRmax*self.KmBSR)/((self.KmBSR+self.Cass)*(self.KmBSR+self.Cass))))+((self.BSLmax*self.KmBSL)/((self.KmBSL+self.Cass)*(self.KmBSL+self.Cass)))))
         Jdiff = ((self.Cass-(self.Cai))/self.tauCa)
@@ -826,7 +826,7 @@ class ToRORd:
         xs1_new = self.xs1+diff_xs1*self.dt
         xs2_new = self.xs2+diff_xs2*self.dt
         
-        # Complete Rush Larsen Update
+        # Rush-Larsen update of the gating variables
 
         # Finish the update
         self.C1 = torch.clamp(C1_new, 0, 1)
@@ -881,7 +881,7 @@ if __name__ == "__main__":
     import matplotlib.pyplot as plt
     import numpy as np
     dt = 0.01
-    dt_imp = float(np.float32(dt))   # limpet keeps the IMP time step in a float
+    dt_imp = float(np.float32(dt))   # single-precision time step, as in the reference implementation
     stimulus = 20
     device = torch.device(f"cuda:0" if torch.cuda.is_available() else "cpu")
     ionic = ToRORd(cell_type="ENDO", 

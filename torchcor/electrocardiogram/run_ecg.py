@@ -3,7 +3,7 @@ Full pipeline: cardiac EP simulation (monodomain) -> ECG lead-field forward
 problem -> 12-lead ECG, saved to disk.  Run `match.py` afterwards to overlay
 the result against the reference ECG.
 
-The reference ECG in /data/Bei/Torso/HC2 (see job_EP.slrm / job_LF.slrm) was
+The reference ECG in ``base_dir`` (see job_EP.slrm / job_LF.slrm) was
 computed with the parameters below, and this script uses them as the reference
 run actually applied them (SIM_EP/parameters.par in its results folder):
 
@@ -15,7 +15,7 @@ run actually applied them (SIM_EP/parameters.par in its results folder):
   and 35 keep the default myocardial values (g_il 0.174, g_it 0.019,
   g_el 0.625, g_et 0.236 S/m).  Giving all three tags the subendocardial value,
   as the file appears to intend, shortens ventricular activation from ~100 to
-  ~74 ms and no longer reproduces the reference ECG.
+  ~74 ms and does not reproduce the reference ECG.
 """
 import sys
 import os
@@ -23,11 +23,11 @@ import torch
 import numpy as np
 from pathlib import Path
 
-# Resolve imports against THIS repo so the edited torchcor (with mass_lumping)
-# is used instead of any pip-installed copy in site-packages.
+# Put this repository first on sys.path so `import torchcor` resolves to it
+# rather than to an installed copy in site-packages.
 _HERE = Path(__file__).resolve()
 sys.path.insert(0, str(_HERE.parents[1]))
-sys.path.insert(0, str(_HERE.parents[2]))   # .../           -> `import torchcor` == this repo
+sys.path.insert(0, str(_HERE.parents[2]))   # repository root
 os.chdir(_HERE.parent)
 
 import torchcor as tc

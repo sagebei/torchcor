@@ -24,8 +24,8 @@ electrode_file = base_dir / "electrodes" / "lf_src.vtx"
 
 # =====================================================================
 # STEP 1: EP simulation on the heart mesh -> transmembrane potential Vm
-#   mass_lumping=True matches openCARP's mass-lumped discretisation,
-#   which gives the correct conduction velocity (and ECG morphology).
+#   mass_lumping=True uses the mass-lumped discretisation of the reference
+#   run, which sets its conduction velocity (and hence ECG morphology).
 # =====================================================================
 im = TenTusscherPanfilov(cell_type="EPI", dt=dt, dtype=dtype)
 simulator = Monodomain(ionic_models=[im], T=simulation_time, dt=dt,

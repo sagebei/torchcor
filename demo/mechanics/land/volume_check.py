@@ -1,4 +1,5 @@
-"""Locate P2's independently sampled volume errors; no solver modifications."""
+"""Locate P2's volume error |J - 1|, sampled at six-point quadrature: the worst point,
+the volume fractions above 1, 5 and 10%, and the error by height band."""
 import argparse
 import json
 from pathlib import Path

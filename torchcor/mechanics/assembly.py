@@ -522,8 +522,9 @@ class FiniteStrainProblem:
         K.view(ne, nen, 3, nen, 3).add_(
             Kg[:, :, None, :, None] * self._tangent_eye3[None, None, :, None, :])
         if mixed and rate is None:
-            # Symmetrise only the conservative internal stiffness; follower
-            # loads (assembled separately) and viscous tangents stay nonsymmetric.
+            # Reduced-precision tangent: symmetrise the conservative internal
+            # stiffness only; follower loads (assembled separately) and viscous
+            # tangents stay nonsymmetric.
             K = 0.5 * (K + K.mT)
         return fe, K
 
@@ -778,7 +779,8 @@ class FiniteStrainProblem:
         return None if self.volumetric is None else self.volumetric.multiplier
 
     def update_multipliers(self, u: torch.Tensor) -> float:
-        """Uzawa update of the multiplier; returns ``max |J - 1|``."""
+        """Uzawa update of the multiplier; returns the largest projected ``|J - 1|``
+        (0.0 without a mixed constraint)."""
         J = self.jacobians(u)
         if self.volumetric is None:
             return 0.0

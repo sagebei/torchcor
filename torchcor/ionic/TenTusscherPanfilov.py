@@ -100,13 +100,13 @@ class TenTusscherPanfilov:
         self.GKs_init =  0.392 if cell_type == "EPI" else 0.098 if cell_type == "MCELL" else 0.392
         self.Gto_init = 0.294 if cell_type == "EPI" else 0.294 if cell_type == "MCELL" else 0.073
 
-        # CaSS_TableIndex
+        # Column indices of the CaSS lookup table
         self.CaSS2_idx = 0
         self.FCaSS_rush_larsen_A_idx = 1
         self.FCaSS_rush_larsen_B_idx = 2
         self.CaSS_NROWS = 3
 
-        # V_TableIndex
+        # Column indices of the V lookup table
         self.D_rush_larsen_A_idx = 0
         self.D_rush_larsen_B_idx = 1
         self.F2_rush_larsen_A_idx = 2
@@ -136,25 +136,25 @@ class TenTusscherPanfilov:
         self.rec_ipK_idx = 26
         self.V_NROWS = 27
 
-        # VEk_TableIndex
+        # Column indices of the VEk lookup table
         self.rec_iK1_idx = 0
         self.VEk_NROWS =1
 
-        # CaSS_TableParam
+        # CaSS lookup table: range, resolution and index bounds
         self.CaSS_T_mn = 0.00001
         self.CaSS_T_mx = 10.0
         self.CaSS_T_res = 0.00001
         self.CaSS_T_step = 1 / self.CaSS_T_res
         self.CaSS_T_mx_idx = int((self.CaSS_T_mx - self.CaSS_T_mn) * self.CaSS_T_step) - 1
 
-        # V_TableParam
+        # V lookup table: range, resolution and index bounds
         self.V_T_mn = -800.
         self.V_T_mx = 800.
         self.V_T_res = 0.05
         self.V_T_step = 1 / self.V_T_res
         self.V_T_mx_idx = int((self.V_T_mx - self.V_T_mn) * self.V_T_step) - 1
 
-        # VEk_TableParam
+        # VEk lookup table: range, resolution and index bounds
         self.VEk_T_mn = -800.
         self.VEk_T_mx = 800.
         self.VEk_T_res = 0.05
@@ -166,7 +166,7 @@ class TenTusscherPanfilov:
         self.V_tab = torch.tensor([1.0])
         self.VEk_tab = torch.tensor([1.0])
 
-        # 22 states variables
+        # 22 state variables
         self.GCaL = torch.tensor([self.GCaL_init])
         self.GKr = torch.tensor([self.GKr_init])
         self.GKs = torch.tensor([self.GKs_init])
@@ -198,8 +198,8 @@ class TenTusscherPanfilov:
                 fullgraph=True,
                 options={"triton.cudagraphs": False},
             )
-        # the initial membrane voltage and state variables, in the units the model
-        # integrates them in: initialize() starts every cell from these values
+        # initial membrane voltage and state variables as stored between steps (Cai in uM;
+        # differentiate() integrates it in mM): initialize() starts every cell from these values
         self.state_values = {"V": self.V_init, "CaSR": self.CaSR_init, "CaSS": self.CaSS_init,
                              "Cai": self.Cai_init * 1e3, "D": self.d_init, "F": self.F_init,
                              "F2": self.F2_init, "FCaSS": self.FCaSS_init, "GCaL": self.GCaL_init,
@@ -343,7 +343,7 @@ class TenTusscherPanfilov:
         self.VEk_tab = VEk_tab
 
     def calcium(self):
-        """Cytosolic calcium now (uM), for a contraction model."""
+        """Cytosolic calcium at the current step (uM), read by a contraction model."""
         return self.Cai
 
     def initialize(self, n_nodes: int):
@@ -372,7 +372,7 @@ class TenTusscherPanfilov:
         self.Xr1 = torch.full((n_nodes,), self.state_values["Xr1"], device=self.device, dtype=self.dtype)
         self.Xr2 = torch.full((n_nodes,), self.state_values["Xr2"], device=self.device, dtype=self.dtype)
         self.Xs = torch.full((n_nodes,), self.state_values["Xs"], device=self.device, dtype=self.dtype)
-        self.D = torch.full((n_nodes,), self.state_values["D"], device=self.device, dtype=self.dtype)   # (1./(1.+(torch.exp((((-8.+self.D_CaL_off)-(V))/7.5)))))
+        self.D = torch.full((n_nodes,), self.state_values["D"], device=self.device, dtype=self.dtype)
 
         return V
 
@@ -416,7 +416,7 @@ class TenTusscherPanfilov:
         IK1 = ((self.GK1*VEk_row[:, self.rec_iK1_idx])*(V-(Ek)))
         Iion = (((((((((((IKr+IKs)+IK1)+Ito)+INa)+IbNa)+ICaL)+IbCa)+INaK)+INaCa)+IpCa)+IpK)
 
-        # Complete Forward Euler Update
+        # Forward Euler update
         Ileak = (self.Vleak*(self.CaSR-(self.Cai)))
         Iup = (self.Vmaxup/(1.+((self.Kup*self.Kup)/(self.Cai*self.Cai))))
         Ixfer = (self.Vxfer*(self.CaSS-(self.Cai)))
@@ -437,7 +437,7 @@ class TenTusscherPanfilov:
         self.Nai = self.Nai+diff_Nai*self.dt
         self.R_ = self.R_+diff_R_*self.dt
         
-        # Complete Rush Larsen Update
+        # Rush-Larsen update of the gating variables
         FCaSS_rush_larsen_B = CaSS_row[:, self.FCaSS_rush_larsen_B_idx]
         R_rush_larsen_B = V_row[:, self.R_rush_larsen_B_idx]
         S_rush_larsen_B = V_row[:, self.S_rush_larsen_B_idx]

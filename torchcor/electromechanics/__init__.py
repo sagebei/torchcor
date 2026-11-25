@@ -1,4 +1,4 @@
-"""Electromechanics for torchcor: calcium to tension, tension to motion.
+"""Electromechanics for TorchCor: calcium to tension, tension to motion.
 
 Built on :mod:`torchcor.mechanics`, which solves the solid on its own -- meshes
 and .pts/.elem/.lon mesh files, materials, assembly, solvers, dynamics, unloading and VTK

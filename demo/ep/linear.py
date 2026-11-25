@@ -51,7 +51,6 @@ im5.factorGKur *= 1.
 
 mesh_dir = Path.home() / "torchcor_data" / "input" / "ep" / "atrium_bilayer"
 
-# im2, im3, im4, im5
 simulator = Monodomain(ionic_models=[im1, im2, im3, im4, im5], T=simulation_time, dt=dt, dtype=dtype)
 
 simulator.load_mesh(path=mesh_dir, unit_conversion=1000)

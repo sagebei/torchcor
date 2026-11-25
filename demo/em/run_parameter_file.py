@@ -16,13 +16,17 @@ its circulation options cvs_options.json (study.py).  The run, in order:
    compared with the reference run's cavity traces (reference.py).
 
 Conventions the parameter file sets: the active stress is Ta/lambda along the
-fibre (active_stress_mode 5), Guccione sees the full Green strain
-(mech_vol_split_aniso 0), and the circulation advances twice the heart's time
-(cvs_cycle_length = SA_CL; the reference cavity files show volume change =
-1.999 x recorded flow x dt).  Land is given the stretch rate only once the
+fibre (active_stress_mode 5) and Guccione sees the full Green strain
+(mech_vol_split_aniso 0).  Land is given the stretch rate only once the
 Newton schedule takes two iterations per step (mech_lambda_upd 2): with one,
 the rate passed is exactly zero, and the schedule takes one until circulation
 beat newton_num_init_beats[0] begins, at SA_t0 + newton_num_init_beats[0] x SA_CL.
+
+The circulation runs on the heart's clock.  The reference run advanced it at
+twice the heart's time (its cavity files show volume change = 1.999 x recorded
+flow x dt), which equals a circulation on the heart's clock with a quarter of
+the blood density and twice the peripheral reference flow; its cavity traces
+are therefore not reproduced exactly.
 
 Writes, under study.RESULTS, em/<N>/: pv.csv every mechanics step,
 configuration.json, pressure-volume loops against the reference for every beat
@@ -54,7 +58,6 @@ from study import CHAMBERS, EM_OUT, UNLOAD_OUT, case_inputs, circadapt_parameter
 from unload import unload_case
 
 INTERVAL = 1.0                                    # ms between mechanics solves (mechDT)
-CIRCULATION_TIME_SCALE = 2.0                      # circulation time per heart time, see above
 
 
 def schedule(cycle, duration):
@@ -93,12 +96,11 @@ def write_configuration(output, args, inputs, duration, device, start, theirs, e
         "velocities_mm_per_ms": inputs.velocities, "passive_tags": inputs.passive,
         "stimuli": inputs.stimuli, "springs_kPa_per_um": inputs.springs,
         "ionic_node_counts": [im.node_indices.numel() for im in ep.ionic_models],
-        "circulation_time_scale": CIRCULATION_TIME_SCALE,
         "conventions": ["active stress Ta/lambda (active_stress_mode 5)",
                         "Guccione on the full Green strain (mech_vol_split_aniso 0)",
                         f"Land without stretch rate until {inputs.clock.land_rate_on:g} ms, "
                         "with it afterwards (the Newton schedule)",
-                        "circulation at twice the heart's time",
+                        "circulation on the heart's clock",
                         "pericardium at rest at the loaded shape, then a follower pressure "
                         "k s (u.n) a/A (nspring_update 1)"],
     }, indent=2) + "\n")
@@ -149,7 +151,7 @@ def main():
     recorder = Recorder(output, inputs, heart, cavity, pressures, circulation, driver, t0)
     runner = ElectromechanicsRunner(
         driver, cavity, pressures, schedule(inputs.clock.cycle, duration),
-        circulation_time=CIRCULATION_TIME_SCALE / 1000.0, active_nodes=has_cells,
+        circulation_time=1e-3, active_nodes=has_cells,       # ms -> s, the heart's clock
         preconditioner=heart.preconditioner, after_mechanics=recorder.after_mechanics,
         after_step=recorder.after_step, log=lambda message: print(message, flush=True))
     runner.start(saved_stretch(inputs.regions, ep, device, heart.mesh.dtype), INTERVAL)

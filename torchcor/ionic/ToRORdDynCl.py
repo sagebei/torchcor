@@ -1,4 +1,4 @@
-"""ToR-ORd with dynamic chloride (Tomek et al. 2020), as a cell model alone.
+"""ToR-ORd with dynamic chloride (Tomek et al. 2020), electrophysiology only.
 
     Tomek, Bueno-Orovio, Rodriguez, "ToR-ORd-dynCl: an update of the ToR-ORd
     model of human ventricular cardiomyocyte with dynamic intracellular
@@ -192,8 +192,6 @@ class ToRORdDynCl:
         self.zna = 1.
         self.celltype = 1. if cell_type == "EPI" else 2. if cell_type == "M" else 0.
 
-        # 0 lookup tables
-
         # 45 state variables
         self.C1 = torch.tensor([self.C1_init])
         self.C2 = torch.tensor([self.C2_init])
@@ -283,8 +281,9 @@ class ToRORdDynCl:
         pass
 
     def calcium(self):
-        """Cytosolic calcium now (uM), for a contraction model.  ``Cai`` is formed
-        from the previous step's ``Cai_mM``, so the live ``Cai_mM`` is read."""
+        """Cytosolic calcium at the current step (uM), read by a contraction model.
+        Returns ``1e3 * Cai_mM``: the state ``Cai`` is set from the previous step's
+        ``Cai_mM`` and lags it by one step."""
         return self.Cai_mM * 1e3
 
     def initialize(self, n_nodes: int):
@@ -402,7 +401,7 @@ class ToRORdDynCl:
         k1_ss = ((h12_ss*self.Cae)*self.kCaen)
 
 
-        # Compute storevars and external modvars
+        # Ionic currents and Iion
         Afcaf = (0.3+(0.6/(1.+(torch.exp(((V-(10.))/10.))))))
         AiF = (1./(1.+(torch.exp((((V+self.EKshift)-(213.6))/151.2)))))
         CaMKb = ((self.CaMKo*(1.-(self.CaMKt)))/(1.+(self.KmCaM/self.cass)))
@@ -557,7 +556,7 @@ class ToRORdDynCl:
         INaCa_ss = (((self.INaCa_fractionSS*Gncx)*allo_ss)*((self.zna*JncxNa_ss)+(self.zca*JncxCa_ss)))
         Iion = ((((((((((((((((((INa+INaL)+Ito)+ICaL)+ICaNa)+ICaK)+IKr)+IKs)+IK1)+INaCa_i)+INaCa_ss)+INaK)+INab)+IKb)+IpCa)+ICab)+IClCa)+IClb)+Ikatp)
 
-        # Complete Forward Euler Update
+        # Forward Euler update
         Bcai = (1./(1.+((cmdnmax*self.kmcmdn)/((self.kmcmdn+self.Cai_mM)*(self.kmcmdn+self.Cai_mM)))+((self.trpnmax*self.kmtrpn)/((self.kmtrpn+self.Cai_mM)*(self.kmtrpn+self.Cai_mM)))))
         Bcajsr = (1./(1.+((self.csqnmax*self.kmcsqn)/((self.kmcsqn+self.cajsr)*(self.kmcsqn+self.cajsr)))))
         Bcass = (1./((1.+((self.BSRmax*self.KmBSR)/((self.KmBSR+self.cass)*(self.KmBSR+self.cass))))+((self.BSLmax*self.KmBSL)/((self.KmBSL+self.cass)*(self.KmBSL+self.cass)))))
@@ -621,7 +620,7 @@ class ToRORdDynCl:
         nca_i_new = self.nca_i+diff_nca_i*self.dt
         nca_ss_new = self.nca_ss+diff_nca_ss*self.dt
 
-        # Complete Rush Larsen Update
+        # Rush-Larsen update of the gating variables
         Jrel_inf_b = (((-a_rel)*ICaL_ss)/(1.+((((((((self.cajsr_half/self.cajsr)*(self.cajsr_half/self.cajsr))*(self.cajsr_half/self.cajsr))*(self.cajsr_half/self.cajsr))*(self.cajsr_half/self.cajsr))*(self.cajsr_half/self.cajsr))*(self.cajsr_half/self.cajsr))*(self.cajsr_half/self.cajsr))))
         Jrel_infp_b = (((-a_relp)*ICaL_ss)/(1.+((((((((self.cajsr_half/self.cajsr)*(self.cajsr_half/self.cajsr))*(self.cajsr_half/self.cajsr))*(self.cajsr_half/self.cajsr))*(self.cajsr_half/self.cajsr))*(self.cajsr_half/self.cajsr))*(self.cajsr_half/self.cajsr))*(self.cajsr_half/self.cajsr))))
         aa_inf = (1./(1.+(torch.exp(((-((V+self.EKshift)-(14.34)))/14.82)))))

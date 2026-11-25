@@ -698,7 +698,7 @@ class StructuredBoxMesh(HexMesh):
 
 
 class TruncatedEllipsoidMesh(HexMesh):
-    r"""A truncated-ellipsoid ventricle, as used by benchmark problems 2 and 3.
+    r"""A truncated-ellipsoid ventricle, as in problems 2 and 3 of Land et al. (2015).
 
     Parametrised by ``(t, s, v)``: ``t`` transmural (0 endo, 1 epi), ``s`` from
     apex (0) to base (1), ``v`` periodic about the long axis.  With radii linear

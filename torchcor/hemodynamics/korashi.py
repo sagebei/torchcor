@@ -5,8 +5,7 @@
     interaction", Med. Eng. Phys. 28 (2006) 613-628.
 
 The circulation is one ring of ten compartments, four heart chambers and six
-vessels, each draining into the next, as in ModularCirc's
-``KorakianitisMixedModel`` and :mod:`torchcor.hemodynamics.KSModel`:
+vessels, each draining into the next, as in :mod:`torchcor.hemodynamics.KSModel`:
 
     lv -ao-> sas -> sat -> svn -> ra -ti-> rv -po-> pas -> pat -> pvn -> la -mi-> lv
 
@@ -35,7 +34,7 @@ Two options give the variant of Ashton's mechanics benchmarks (v5, eqs. 1-8):
 
 The systemic and pulmonary artery resistances lump artery, arteriole and
 capillary (paper Eq. 21, whose driving pressure is the artery's own, p_sat).
-Like ``KorakianitisMixedModel``, this omits the paper's leaflet-angle valve
+This omits the paper's leaflet-angle valve
 dynamics (Eqs. 15-17) and annulus (KG diaphragm) motion (Eqs. 7-12); the latter
 is a motion of the heart itself, which a 3D heart resolves.
 
@@ -57,7 +56,7 @@ OUTFLOWS = ("ao", "sas", "sat", "svn", "ti", "po", "pas", "pat", "pvn", "mi")
 VESSELS = ("sas", "sat", "svn", "pas", "pat", "pvn")
 VALVES = ("ao", "ti", "po", "mi")          # outflows of lv, ra, rv, la
 
-#: Inertance at or below this is a purely resistive vessel, as in ModularCirc.
+#: Inertance at or below this is a purely resistive vessel.
 INERTANCE_FLOOR = 1e-11
 
 __all__ = ["KorakianitisShi", "KorakianitisShiParameters", "ChamberElastance", "CHAMBERS",
@@ -129,10 +128,12 @@ class KorakianitisShiParameters:
 
     @classmethod
     def paper(cls):
-        """Korakianitis & Shi (2006) Tables 1-2, initial volumes as ModularCirc.
+        """Coefficients of Korakianitis & Shi (2006) Tables 1-2.
 
-        Artery resistances lump artery, arteriole and capillary:
-        0.05 + 0.5 + 0.52 (systemic) and 0.01 + 0.05 + 0.25 (pulmonary).
+        Initial volumes are 450 mL (sas), 200 mL (pas), 50 mL (lv) and
+        100 mL (rv), all others zero.  Artery resistances lump artery,
+        arteriole and capillary: 0.05 + 0.5 + 0.52 (systemic) and
+        0.01 + 0.05 + 0.25 (pulmonary).
         """
         return cls(vessel_resistance=(0.003, 0.05 + 0.5 + 0.52, 0.075, 0.002, 0.01 + 0.05 + 0.25, 0.006),
                    vessel_compliance=(0.08, 1.6, 20.5, 0.18, 3.8, 20.5),

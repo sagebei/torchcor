@@ -32,8 +32,8 @@ class Matrices1D_3DSurface:
 class Matrices1D:
     def __init__(self, vertices, lines, device, dtype):
         """
-        vertices: (N, 2)
-        lines:    (M, 2)
+        vertices: (N, d) node coordinates
+        lines:    (M, 2) node indices of the line elements
         """
         self.vertices = vertices.clone()
         self.n_vertices = vertices.shape[0]
@@ -71,9 +71,7 @@ class Matrices1D:
         J_batch = self.jacobian(line_coords)          # (M,d,1)
         lengths = self.calculate_measure(J_batch)    # (M,)
 
-        # Inverse Jacobian
-        # For 1D: J is (M,d,1). We treat mapping scalar-wise.
-        # J^T J = |J|^2 so inverse in least squares sense:
+        # Pseudo-inverse of the (d,1) Jacobian: J^+ = J^T / |J|^2
         JT = J_batch.transpose(1, 2)                 # (M,1,d)
         inv_J = JT / (lengths**2).view(-1,1,1)       # (M,1,d)
 
@@ -110,9 +108,9 @@ class Matrices1D:
 
 class Matrices2D:
     def __init__(self, vertices, triangles, device, dtype):
-        self.vertices = vertices.clone()  # (12100, 2)
+        self.vertices = vertices.clone()  # (n_vertices, 2)
         self.n_vertices = vertices.shape[0]
-        self.triangles = triangles.clone()  # (23762, 3)
+        self.triangles = triangles.clone()  # (N, 3)
         self.device = device
         self.dtype = dtype
 
@@ -143,7 +141,7 @@ class Matrices2D:
         inv_J_batch = torch.linalg.inv(J_batch)
 
         # Calculate dN/dxy for all triangles using the inverse Jacobian
-        dN_dxi = self.shape_function_gradients()  # Assuming this is constant for all triangles, shape (3, 2)
+        dN_dxi = self.shape_function_gradients()  # constant for linear triangles, shape (3, 2)
         dN_dxy_batch = dN_dxi @ inv_J_batch  # Shape (N, 3, 2)
         Ke_batch = (0.5 * det_J_batch).view(-1, 1, 1) * dN_dxy_batch @ (sigma @ dN_dxy_batch.transpose(1, 2))
 
@@ -159,7 +157,7 @@ class Matrices2D:
         self.vertices = self.vertices.to(self.device)
         self.triangles = self.triangles.to(self.device)
 
-        triangle_coords = self.vertices[self.triangles]  # (23762, 3, 2)
+        triangle_coords = self.vertices[self.triangles]  # (N, 3, 2)
 
         # Calculate areas for all triangles at once
         areas = self.calculate_area(triangle_coords)
@@ -193,7 +191,7 @@ class Matrices3DSurface(Matrices2D):
 
     def jacobian(self, triangle_coords):
         dN_dxi = self.shape_function_gradients()
-        # Transpose `coords` to match dimensions: (N, 3, 3)
+        # Jacobian in the element's in-plane basis: (N, 2, 3) @ (N, 3, 3) @ (3, 2) -> (N, 2, 2)
         rotation_matrix = self.rotation_matrix(triangle_coords)
         J = rotation_matrix @ triangle_coords.transpose(1, 2) @ dN_dxi
 
@@ -210,14 +208,14 @@ class Matrices3DSurface(Matrices2D):
 
     def local_stiffness(self, sigma, triangle_coords):
         rotation_matrix = self.rotation_matrix(triangle_coords)  # (N, 2, 3)
-        sigma = rotation_matrix @ sigma @ rotation_matrix.transpose(1, 2)
+        sigma = rotation_matrix @ sigma @ rotation_matrix.transpose(1, 2)  # (N, 2, 2), in-plane basis
 
         J_batch = self.jacobian(triangle_coords)
         det_J_batch = torch.linalg.det(J_batch)
         inv_J_batch = torch.linalg.inv(J_batch)
 
         # Calculate dN/dxy for all triangles using the inverse Jacobian
-        dN_dxi = self.shape_function_gradients()  # Assuming this is constant for all triangles, shape (3, 2)
+        dN_dxi = self.shape_function_gradients()  # constant for linear triangles, shape (3, 2)
         dN_dxy_batch = dN_dxi @ inv_J_batch  # Shape (N, 3, 2)
         Ke_batch = (0.5 * det_J_batch).view(-1, 1, 1) * dN_dxy_batch @ (sigma @ dN_dxy_batch.transpose(1, 2))
 

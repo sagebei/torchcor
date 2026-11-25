@@ -10,12 +10,10 @@ import glob
 # Function to read pts file
 #########################################
 def read_pts(basename=None, file_pts=None):
-    # Function to read in mesh from basename
+    # Reads <basename>.pts unless file_pts is given
 
     if file_pts is None:
         file_pts = glob.glob(basename + '.pts')
-        #if len(file_pts) > 1:
-         #   raise ValueError('Too many matching .pts files')
         if len(file_pts) == 0:
             raise ValueError('No matching .pts files')
         file_pts = file_pts[0]
@@ -32,7 +30,7 @@ def read_pts(basename=None, file_pts=None):
 # Function to read elems file
 #########################################
 def read_elems(basename=None, file_elem=None):
-    # Function to read in mesh from basename
+    # Reads <basename>.elem unless file_elem is given
 
     if file_elem is None:
         file_elem = glob.glob(basename + '.elem')
@@ -42,7 +40,7 @@ def read_elems(basename=None, file_elem=None):
             raise ValueError('No matching .elem files')
         file_elem = file_elem[0]
 
-    # Read mesh files
+    # Read node indices and region tag, skipping the element-type column
     elem = pd.read_csv(file_elem, sep=' ', skiprows=1, usecols=(1, 2, 3, 4, 5), header=None)
     print("Successfully read {}".format(file_elem))
     print('Mesh has',len(elem),'elements')
@@ -107,7 +105,7 @@ def write_auxpts(auxptsFilename=None, pts=None):
     precision_pts = '%.12g'
 
     ######################
-    # Writes-out pts file
+    # Writes the .pts_t file: point count, one time step, then the points
     ######################
     if pts is not None:
         with open(auxptsFilename + '.pts_t', 'w') as pFile:
@@ -126,14 +124,11 @@ def write_vtx_File(vtxFilename=None, vtx=None):
     assert ((vtx is not None)), "No data given to write to file."
     
     if vtx is not None:
-        #vtx.to_csv(vtxFilename + '.vtx', header=False, index=False, mode='a')
         dFile = open(vtxFilename+ '.vtx', '+w') 
-        #dFile.write("1\n")
         dFile.write("%i\n" %len(vtx))
         dFile.write("extra\n")
         for i in range(len(vtx)):
             dFile.write("%i\n" %vtx.loc[i])
-        #vtx.to_csv(vtxFilename + '.vtx', header=False, index=False, mode='a')
         dFile.close()   
         print("vtx data written to file {}.".format(vtxFilename + '.vtx'))
     return None

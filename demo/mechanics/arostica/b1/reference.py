@@ -3,8 +3,8 @@
 Source
 ------
 ``Reidmen/cardiac_benchmark_toolkit``, ``results/data`` (the repository the
-paper points to for its comparison curves), downloaded 2026-09-10 into
-``reference/``.  Eleven participating codes, each sampled at 10 ms over the
+paper points to for its comparison curves), stored in ``reference/``.
+Eleven participant datasets per case, each sampled at 10 ms over the
 one-second beat, giving the ``T = 101`` datapoints of equation (21).
 
 The discrepancy measure is the paper's RED, reimplemented from that
@@ -38,10 +38,9 @@ CASES = {"active": "monoventricular_nonblinded_step_0A",
          "C": "monoventricular_blinded_C"}
 PROBES = ("p0", "p1")
 #: The ten datasets the paper's own comparison uses, in its table order.  The
-#: repository also ships a plain ``simvascular`` file that the published
-#: figures leave out; including it would change the mean every RED is measured
-#: against, so the list is taken from ``figures.py`` rather than from the
-#: directory.
+#: repository also ships an eleventh dataset that the published figures leave
+#: out; including it would change the mean every RED is measured against, so
+#: the list is taken from ``figures.py`` rather than from the directory.
 TEAMS = ("carpentry", "ambit", "4C", "simula", "chimera", "cheart", "lifex",
          "simvascular_p1p1", "simvascular_p2", "comsol")
 

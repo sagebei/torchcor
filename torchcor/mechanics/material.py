@@ -413,7 +413,7 @@ class IsochoricMaterial(HyperelasticMaterial):
 
         S = J^{-2/3}\left(\bar{S} - \tfrac13 (\bar{S} : \bar{C})\, \bar{C}^{-1}\right),
 
-    with :math:`S : C = 0` (the uncoupled split of FEBio, deal.II step-44).
+    with :math:`S : C = 0` (the standard uncoupled volumetric-isochoric split).
     Wrap active stress outside it:
     ``ActiveStressMaterial(IsochoricMaterial(passive), tension)``.
     """

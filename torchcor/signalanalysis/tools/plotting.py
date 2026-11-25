@@ -12,17 +12,17 @@ def get_plot_colours(n: int = 10, colourmap: Optional[str] = None) -> List[Tuple
     """
     Return iterable list of RGB colour values that can be used for custom plotting functions
 
-    Returns a list of RGB colours values, potentially according to a specified colourmap. If n is low enough, will use
-    the custom 'tab10' colourmap by default, which will use alternating colours as much as possible to maximise
-    visibility. If n is too big, then the default setting is 'viridis', which should provide a gradation of colour from
-    first to last.
+    Returns a list of RGB colours values, potentially according to a specified colourmap. By default a qualitative
+    colourmap is used while n is small enough for distinct colours, and 'viridis' (a gradation of colour from first
+    to last) otherwise.
 
     Parameters
     ----------
     n : int, optional
         Number of distinct colours required, default=10
     colourmap : str
-        Matplotlib colourmap to base the end result on. Will default to 'tab10' if n<11, 'viridis' otherwise
+        Matplotlib colourmap to base the end result on. Will default to 'tab10' if n<11, 'Set3' if n<13, 'tab20' if
+        n<21, 'viridis' otherwise
 
     Returns
     -------
@@ -58,7 +58,8 @@ def get_plot_lines(n: int = 4) -> Union[List[tuple], List[str]]:
     Returns
     -------
     lines : list of str or list of tuple
-        List of different line-styles
+        List of different line-styles: n basic styles for n <= 4, or 16 styles (solid plus 15 dash patterns) for
+        4 < n < 15; larger n raises an Exception
     """
 
     if n <= 4:
@@ -96,30 +97,28 @@ def write_colourmap_to_xml(start_data: float,
                            colourmap: str = 'viridis',
                            outfile: str = 'colourmap.xml') -> None:
     """
-    Create a Paraview friendly colourmap useful for highlighting a particular range
+    Write a colourmap in ParaView XML format, useful for highlighting a particular range
 
     Creates a colourmap that is entirely gray, save for a specified region of interest that will vary according to the
     specified colourmap
 
-    Input parameters (required):
-    ----------------------------
-    start_data                      start value for overall data (can't just use data for region of interest -
-                                    Paraview will scale)
-    end_data                        end value for overall data
-    start_highlight                 start value for region of interest
-    end_highlight                   end value for region of interest
-
-    Input parameters (optional):
-    ----------------------------
-
-    opacity_data        1.0                 overall opacity to use for all data
-    opacity_highlight   1.0                 opacity for region of interest
-    colourmap           'viridis'           colourmap to use
-    outfile             'colourmap.xml'     filename to save .xml file under
-
-    Output parameters:
-    ------------------
-    None
+    Parameters
+    ----------
+    start_data, end_data : float
+        Start/end value for the overall data (the full data range is needed, as the viewer rescales the colourmap)
+    start_highlight, end_highlight : float
+        Start/end value for the region of interest
+    opacity_data : float, optional
+        Opacity for all data outside the region of interest, default=1
+    opacity_highlight : float, optional
+        Opacity for the region of interest, default=1
+    n_tags : int, optional
+        Number of colours in the region of interest, default=20
+    colourmap : str, optional
+        Colourmap to use for the region of interest, default='viridis'
+    outfile : str, optional
+        Output filename; '.xml' is appended if missing, and the name without extension is the colourmap name,
+        default='colourmap.xml'
     """
 
     cmap = get_plot_colours(n_tags, colourmap=colourmap)
@@ -141,7 +140,6 @@ def write_colourmap_to_xml(start_data: float,
 
     # Write to file
     with open(outfile, 'w') as pFile:
-        # pFile.write('<ColorMaps>\n'.format(name))
         pFile.write('\t<ColorMap name="{}" space="RGB">\n'.format(name))
 
         # Write non-highlighted data values
@@ -181,13 +179,18 @@ def set_axis_limits(ax,
     data : pd.DataFrame, optional
         Data that has been plotted, default=None
     unit_min : bool, optional
-        Whether to have the axes set to, as a minimum, unit length, default=True
+        Whether to have the axes set to, as a minimum, [-1, 1], default=True
     axis_limits : list of float or float, optional
         Min/max values for axes, either as one value (i.e. min=-max), or two separate values. Same axis limits will
         be applied to all dimensions
     pad_percent : float, optional
-        Percentage 'padding' to add to the ranges, to try and ensure that the edges of linewidths are not cut off,
-        default=0.01
+        Fraction of the range added as 'padding' to the x and y ranges, to try and ensure that the edges of
+        linewidths are not cut off, default=0.01
+
+    Notes
+    -----
+    Without `axis_limits`, the limits are taken from `data` (or from the plotted lines) and made symmetric about
+    zero. A z limit is set (without padding) if `data` has 3 columns.
     """
     assert 0 < pad_percent < 0.1, "pad_percent is set to 'unusual' values..."
 
@@ -272,7 +275,7 @@ def add_xyz_axes(fig: plt.figure,
                  equal_limits: bool = False,
                  unit_axes: bool = False,
                  sig_fig: int = None) -> None:
-    """ Plot dummy axes (can't move splines in 3D plots)
+    """ Plot dummy axes through the origin (spines cannot be moved in 3D plots)
 
     Parameters
     ----------
@@ -359,13 +362,12 @@ def add_xyz_axes(fig: plt.figure,
     y_ticks = y_ticks[(y_ticks >= y_min) & (y_ticks <= y_max)]
     z_ticks = z_ticks[(z_ticks >= z_min) & (z_ticks <= z_max)]
 
-    # Plot splines - limit them to the min/max tick rather than the automatic axes, as this is slightly prettier
+    # Plot the axis lines - limit them to the min/max tick rather than the automatic axes, as this is slightly prettier
     ax.plot([0, 0], [0, 0], [x_ticks[0], x_ticks[-1]], 'k', linewidth=1.5)
     ax.plot([0, 0], [y_ticks[0], y_ticks[-1]], [0, 0], 'k', linewidth=1.5)
     ax.plot([z_ticks[0], z_ticks[-1]], [0, 0], [0, 0], 'k', linewidth=1.5)
 
-    # Import tick markers (use only those tick markers for the longest axis, as the changes are made to encourage a
-    # square set of axes)
+    # Draw the tick marks of each axis
     x_tick_range = (x_max-x_min)/100
     y_tick_range = (y_max-y_min)/100
     z_tick_range = (z_max-z_min)/100
@@ -388,7 +390,7 @@ def add_xyz_axes(fig: plt.figure,
     ax.text(z_tick_range*4, 0, z_ticks[0], z_ticks[0], None)
     ax.text(z_tick_range*4, 0, z_ticks[-1], z_ticks[-1], None)
 
-    # Import axis labels
+    # Axis labels at the end of each axis
     ax.text(x_max+x_tick_range, 0, 0, ax.get_xlabel(), None)
     ax.text(0, y_max+y_tick_range, 0, ax.get_ylabel(), None)
     ax.text(0, 0, z_max+z_tick_range*4, ax.get_zlabel(), None)
@@ -407,8 +409,6 @@ def set_symmetrical_axis_limits(ax_min: float,
                                 ax_max: float,
                                 unit_axes: bool = False) -> Tuple[float, float]:
     """Sets symmetrical limits for a series of axes
-
-    TODO: fold functionality into set_axis_limits to avoid redundant functions
 
     Parameters
     ----------

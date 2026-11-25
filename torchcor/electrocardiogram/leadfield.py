@@ -83,7 +83,7 @@ a simple dense  (T, N_heart) @ (N_heart,) matrix-vector product.
 
 Implementation notes
 --------------------
-* Everything in the solve runs in float64 (matching PETSc defaults).
+* Everything in the solve runs in float64.
 * The ground is enforced by symmetric Dirichlet elimination -- row g
   and column g of K_bulk are zeroed and K_bulk[g,g] is set to 1.  The
   RHS is e_e with b[g] = 0 (b[e] = 1).  This removes the null space
@@ -128,8 +128,7 @@ warnings.filterwarnings(
 
 Tensor = torch.Tensor
 
-# Internal compute precision for the elliptic ECG solve.
-# Double precision is used (as PETSc does by default); lower precision
+# Internal compute precision for the elliptic ECG solve.  Lower precision
 # degrades lead-field accuracy dramatically, especially near the ground
 # electrode where the solution has a strong gradient.
 _F64 = torch.float64
@@ -143,7 +142,7 @@ class LeadField:
     First-principles ECG lead-field solver (reciprocity method).
 
     All stiffness matrices live on the torso mesh.  The heart mesh is
-    only used to verify the node correspondence and to report sizes.
+    only used to verify the node correspondence.
 
     Typical usage
     -------------
@@ -284,7 +283,7 @@ class LeadField:
                 "heart_tags do not match any region in the torso mesh."
             )
 
-        # Conductivity on torso heart elements (using TORSO-mesh fibres) --
+        # Conductivity on the torso mesh's heart elements, with torso-mesh fibres
         torso_heart_regions = self.torso_regions[heart_mask]
         torso_heart_fibres  = self.torso_fibres[heart_mask]
 
@@ -496,9 +495,8 @@ class LeadField:
 
         b = torch.zeros(self.n_torso, device=self.device, dtype=_F64)
         b[e_idx] = 1.0
-        # b[g_idx] is already 0 (enforced Dirichlet); do NOT add -1 here.
-        # If the user supplied e_idx == g_idx, that degenerate case would
-        # give Z = 0 and a zero lead field -- catch it:
+        # b[g_idx] stays 0 (Dirichlet ground; no -1 there).  An electrode
+        # at the ground node would give Z = 0 and a zero lead field.
         if e_idx == g_idx:
             raise ValueError(
                 f"Electrode '{electrode_name}' coincides with the ground."

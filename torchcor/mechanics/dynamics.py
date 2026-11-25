@@ -231,7 +231,7 @@ class FirstOrderDynamicSolver(QuasiStaticSolver):
         return out, self.report
 
     def accept_trial(self):
-        """Commit the last converged pressure trial exactly once."""
+        """Commit the last converged trial exactly once."""
         if not self._pending or self.trial_displacement is None:
             raise RuntimeError("there is no converged dynamics trial to accept")
         rate, v, a = self._states(self.trial_displacement)
@@ -261,7 +261,7 @@ class FirstOrderDynamicSolver(QuasiStaticSolver):
         return state
 
     def restore(self, state):
-        """Restore a checkpoint, discarding any pending pressure trial."""
+        """Restore a checkpoint, discarding any pending trial."""
         self.reject_step()
         for name in ("displacement", "displacement_rate", "velocity", "acceleration"):
             setattr(self, name, state[name].clone())

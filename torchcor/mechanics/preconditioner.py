@@ -84,8 +84,8 @@ class BlockJacobiPreconditioner(Preconditioner):
 class SmoothedAggregationAMG(Preconditioner):
     r"""Smoothed-aggregation algebraic multigrid, one V-cycle per application.
 
-    Vanek, Mandel and Brezina (1996), as in PETSc's GAMG; unlike block Jacobi,
-    its iteration count barely grows with the mesh.
+    Vanek, Mandel and Brezina (1996); unlike block Jacobi, its iteration count
+    barely grows with the mesh.
 
     Aggregates from a distance-two maximal independent set (Bell, Dalton and
     Olson 2012); rigid-body modes per aggregate as tentative prolongator, built
@@ -189,7 +189,7 @@ class SmoothedAggregationAMG(Preconditioner):
         block, tentatives = 3, []
         while A.shape[0] > self.coarse_size and len(tentatives) < self.max_levels - 1:
             aggregate, n_aggregates = _aggregate(A, block)
-            if n_aggregates * B.shape[1] >= A.shape[0]:   # no longer coarsening
+            if n_aggregates * B.shape[1] >= A.shape[0]:   # coarsening has stalled
                 break
             P_tent, B = _tentative(aggregate, n_aggregates, B, block)
             tentatives.append((P_tent, block))
@@ -206,7 +206,7 @@ class SmoothedAggregationAMG(Preconditioner):
         blocks = torch.zeros(A.shape[0] // block, block, block, dtype=A.dtype, device=A.device)
         blocks[rows[mine] // block, rows[mine] % block, cols[mine] % block] = A.values()[mine]
         D_inv = _smoother_blocks(blocks)
-        # Chebyshev interval of D^-1 A: [lmax/30, 1.1 lmax] as in PyAMG.  An
+        # Chebyshev interval of D^-1 A: [lmax/30, 1.1 lmax], a common choice.  An
         # underestimated lmax amplifies modes above it: the cycle turns indefinite.
         lmax = _largest_eigenvalue(A, D_inv)
         return dict(A=A, D_inv=D_inv, block=block, interval=(lmax / 30.0, 1.1 * lmax))
@@ -394,8 +394,9 @@ def _smoother_blocks(blocks: torch.Tensor, tol: float = 1e-6) -> torch.Tensor:
     Chebyshev in ``D^-1 A`` needs ``D`` SPD, but a block can be singular in a
     sound matrix when an aggregate mode is a mesh mechanism (a tetrahedron
     hinged on one edge); the cycle is then indefinite and CG fails.  Blocks
-    failing Cholesky, or with ``|B|_F |B^-1|_F > 1/tol``, use their (positive)
-    diagonal instead, as PETSc's point-Jacobi Chebyshev does.
+    failing Cholesky, or with ``|B|_F |B^-1|_F > 1/tol``, use their positive
+    diagonal entries instead (point Jacobi; zero where a diagonal entry is not
+    positive).
     """
     _, not_spd = torch.linalg.cholesky_ex(0.5 * (blocks + blocks.mT))
     inverse, info = torch.linalg.inv_ex(blocks)
@@ -416,7 +417,7 @@ def _rows(A: torch.Tensor) -> torch.Tensor:
 
 def _largest_eigenvalue(A: torch.Tensor, D_inv: torch.Tensor, steps: int = 20) -> float:
     """Largest eigenvalue of ``D^-1 A``, from the Lanczos matrix of a short
-    block-Jacobi PCG run (as PETSc's Chebyshev estimates it)."""
+    block-Jacobi PCG run from a random start."""
     r = torch.rand(A.shape[0], dtype=A.dtype, device=A.device)
     z = _block_apply(D_inv, r)
     p, rz = z.clone(), torch.dot(r, z)

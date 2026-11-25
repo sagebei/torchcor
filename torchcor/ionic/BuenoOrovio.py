@@ -69,9 +69,7 @@ class BuenoOrovio:
         self.w_inf_star = 0.78
         self.V_init = self.V_0 if self.modelformulation == self.TRANSFORM else 0.
 
-        # 0 lookup tables
-
-        # 3 states variables
+        # 3 state variables
         self.s = torch.tensor([self.s_init])
         self.v = torch.tensor([self.v_init])
         self.w = torch.tensor([self.w_init])
@@ -113,7 +111,7 @@ class BuenoOrovio:
         return V
 
     def differentiate(self, V):
-        # Compute storevars and external modvars
+        # Ionic currents and Iion
         u = (((V-(self.V_0))/self.V_mu) if (self.modelformulation==self.TRANSFORM) else V)
         Jfi = (((((-self.v)*(((u-(self.theta_v)) >= 0.).to(self.dtype)))*(u-(self.theta_v)))*(self.u_u-(u)))/self.tau_fi)
         Jsi = ((((-(((u-(self.theta_w_3)) >= 0.).to(self.dtype)))*self.w)*self.s)/self.tau_si)
@@ -124,7 +122,7 @@ class BuenoOrovio:
         Jso = (Jso1+Jso2)
         Iion = (((Jfi+Jso)+Jsi)*(self.V_mu if (self.modelformulation==self.TRANSFORM) else 1.0))
 
-        # Complete Forward Euler Update
+        # Forward Euler update
         tau_s = (((1.-((((u-(self.theta_w)) >= 0.).to(self.dtype))))*self.tau_s1)+((((u-(self.theta_w)) >= 0.).to(self.dtype))*self.tau_s2))
         tau_v_minus = (((1.-((((u-(self.theta_v_minus)) >= 0.).to(self.dtype))))*self.tau_v1_minus)+((((u-(self.theta_v_minus)) >= 0.).to(self.dtype))*self.tau_v2_minus))
         tau_w_minus = (self.tau_w1_minus+(((self.tau_w2_minus-(self.tau_w1_minus))*(1.+(torch.tanh((self.k_w_minus*(u-(self.u_w_minus)))))))/2.))
@@ -149,7 +147,7 @@ if __name__ == "__main__":
     import matplotlib.pyplot as plt
     import numpy as np
     dt = 0.01
-    dt_imp = float(np.float32(dt))   # limpet keeps the IMP time step in a float
+    dt_imp = float(np.float32(dt))   # single-precision time step, as in the reference implementation
     stimulus = 60
     device = torch.device(f"cuda:0" if torch.cuda.is_available() else "cpu")
     ionic = BuenoOrovio(formulation="TRANSFORM", 

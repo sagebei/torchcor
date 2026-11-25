@@ -26,7 +26,7 @@ __all__ = ["SolveReport", "QuasiStaticSolver", "DynamicSolver"]
 
 @dataclass
 class SolveReport:
-    """Outcome of a :class:`QuasiStaticSolver` run."""
+    """Outcome of a :class:`QuasiStaticSolver` (or subclass) run."""
 
     converged: bool
     load_factor: float
@@ -73,31 +73,33 @@ class QuasiStaticSolver:
     """Load continuation, mixed volume constraints, and Newton's method.
 
     Newton uses the consistent tangent and Crisfield's line search
-    (``line_search="critical-point"``, as PETSc's ``SNESLINESEARCHCP``): a
-    secant search for the root of the energy slope ``G(alpha) = du . R(u + alpha du)``.
+    (``line_search="critical-point"``): a secant search for the root of the
+    energy slope ``G(alpha) = du . R(u + alpha du)``.
     The residual norm is deliberately not the merit: a correct step from an
     unloaded state raises ``|R|``, so norm backtracking stalls.
     Inadmissible trials (inverted element, non-finite residual) are cut back.
     ``line_search="none"`` takes full steps and is not recommended.  A solve
     fails when the residual exceeds ``divergence_tol`` times its smallest value
-    or after ``max_newton`` corrections (PETSc's default 50).
+    or after ``max_newton`` corrections (default 50).
 
-    Load increments follow FEBio's automatic time stepper: towards
-    ``max_load_step`` by at most 20% of the gap when the last increment took
-    fewer than ``optimal_newton`` corrections, smaller in proportion when it
-    took more.  Cutbacks follow Abaqus: a quarter for divergence or a domain
-    failure, a half otherwise, at most ``max_attempts`` tries per load level.
+    Load increments adapt to the Newton count ``n`` of the last one, with
+    ``s = sqrt(optimal_newton / n)``: for ``n <= optimal_newton`` they grow
+    towards ``max_load_step`` by ``min(0.2, s - 1)`` of the gap, otherwise they
+    shrink towards ``min_load_step`` by ``1 - s`` of the gap.  Cutbacks: a
+    quarter for divergence or a domain failure, a half otherwise, at most
+    ``max_attempts`` tries per load level.
     With ``extrapolate`` each increment starts from a linear extrapolation of
     the last one.  A failed step restores displacement and all pressure
     multipliers before retrying.
 
-    Krylov tolerances follow Eisenstat-Walker choice 2 at PETSc's constants,
+    Krylov tolerances follow Eisenstat-Walker choice 2 (``gamma = 1``,
+    ``alpha = (1 + sqrt 5)/2``, ``eta_max = 0.9``, safeguard threshold 0.1),
     starting from ``forcing_initial`` and non-increasing within a solve; a
     smaller start (e.g. 1e-3) trades linear iterations for fewer assemblies.
     An unconverged linear solve is still used if its true relative residual is
     below ``linear_forcing``.  ``max_krylov`` caps each linear solve (``None``:
-    10000 for CG, 20000 for the nonsymmetric fallback); with multigrid a low
-    cap makes a hopeless solve fail fast.
+    10000, or 20000 for the nonsymmetric re-solve after CG meets negative
+    curvature); with multigrid a low cap makes a hopeless solve fail fast.
 
     ``newton_rtol`` scales the larger of the internal and external force norms;
     ``newton_atol`` is an absolute floor in force units.  ``al_tol`` bounds the
@@ -109,8 +111,8 @@ class QuasiStaticSolver:
     edge-constrained surface still gives (Bonet & Wood, section 6.5).
     Otherwise GMRES under multigrid and BiCGStab under (block) Jacobi, given or
     default: restarted GMRES stagnates under block Jacobi on the nearly
-    incompressible beam of Land P1, while BiCGStab, keeping no basis to
-    restart, only needs more iterations.
+    incompressible beam of Land et al. (2015), problem 1, while BiCGStab,
+    keeping no basis to restart, only needs more iterations.
     """
 
     def __init__(
@@ -166,9 +168,9 @@ class QuasiStaticSolver:
         self._previous_norm = None
         self._indefinite = None
         #: Accept once ``|G(alpha)|`` falls to this fraction of ``|G(0)|``.
-        self.line_search_beta = 0.9      # FEBio lstol
+        self.line_search_beta = 0.9
         self.min_alpha = 1e-10
-        self.max_alpha = 1.0             # PETSc CP maxlambda, Abaqus s_max, FEBio
+        self.max_alpha = 1.0             # largest line-search step
         self.max_backtrack = 8
         self.load_steps = int(load_steps)
         self.min_load_step = float(min_load_step)
@@ -275,7 +277,7 @@ class QuasiStaticSolver:
                     and norm <= threshold)
 
     def _forcing(self, norm: float, history, threshold: float) -> float:
-        """Eisenstat-Walker choice 2 forcing term (PETSc's ``-snes_ksp_ew``)."""
+        """Eisenstat-Walker choice 2 forcing term."""
         if len(history) < 2 or not np.isfinite(norm):
             self._eta = self.forcing_initial
             return self._eta
@@ -572,13 +574,13 @@ class QuasiStaticSolver:
             refresh()
 
     def _predict(self, u, increment, dlam, dlam_done, load_factor):
-        """Start the increment from a linear extrapolation of the last (Abaqus).
+        """Start the increment from a linear extrapolation of the last.
 
         Scaled by the ratio of load increments; discarded if inadmissible.
         """
         if not (self.extrapolate and increment is not None and dlam_done):
             return u.clone()
-        if dlam < 0.1 * dlam_done:       # Abaqus D_E: too far from the last step
+        if dlam < 0.1 * dlam_done:       # under a tenth of the last increment
             return u.clone()
         guess = u + (dlam / dlam_done) * increment
         if self._probe(guess, load_factor) is None:
@@ -612,7 +614,7 @@ class QuasiStaticSolver:
 
         while lam < 1.0 - 1e-12:
             target = min(1.0, lam + dlam)
-            if target <= lam:            # the step can no longer advance the load
+            if target <= lam:            # lam + dlam rounds to lam
                 self._log(f"  cannot advance past lambda = {lam:.6f}")
                 break
             start = self._predict(u, increment, target - lam, dlam_done, target)
@@ -628,7 +630,7 @@ class QuasiStaticSolver:
                           f"newton = {used:3d}  "
                           f"mixed constraint = {info.get('volume_error', float('nan')):.2e}  "
                           f"min J = {info['min_J']:.6f}")
-                # FEBio's FETimeStepController::AutoTimeStep (see the class docstring).
+                # Adapt the increment to the Newton count (see the class docstring).
                 scale = (self.optimal_newton / max(used, 1)) ** 0.5
                 if scale >= 1.0:
                     dlam = dlam + (self.max_load_step - dlam) * min(0.20, scale - 1.0)
@@ -642,7 +644,7 @@ class QuasiStaticSolver:
                 why = info.get("reason", "unknown")
                 cutbacks[why] = cutbacks.get(why, 0) + 1
                 attempts += 1
-                # Abaqus *CONTROLS: D_f = 0.25 on domain failure or divergence, else D_c = 0.5.
+                # A quarter on a domain failure or divergence, else a half.
                 domain = why in ("residual diverged", "non-finite residual",
                                  "inverted element", "invalid Newton trial")
                 dlam *= 0.25 if domain else 0.5
@@ -684,8 +686,9 @@ class DynamicSolver(QuasiStaticSolver):
     The unknown is the end-of-step displacement; velocity and acceleration
     follow from the Newmark relations, and the balance is imposed at
     :math:`t_{n+1-\alpha_f}` to damp unresolved high frequencies.  Line search,
-    forcing, Krylov choice and cutbacks come from :class:`QuasiStaticSolver`;
-    a failed step is retried as two half steps.  Varying loads are schedules
+    forcing and Krylov choice come from :class:`QuasiStaticSolver`; a failed
+    step is retried with ``dt`` halved, down to ``min_load_step * dt``, and the
+    next step returns to ``dt``.  Varying loads are schedules
     evaluated at the intermediate time; nothing ramps with the clock, and
     prescribed displacements are applied at full value.
 

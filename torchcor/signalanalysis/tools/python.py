@@ -4,7 +4,7 @@ from typing import List, Tuple, Union, Optional, Any
 from torchcor.signalanalysis.tools import plotting
 
 def recursive_len(item: list):
-    """ Return the total number of elements with a potentially nested list """
+    """ Return the total number of elements in a potentially nested list """
 
     if type(item) == list:
         return sum(recursive_len(subitem) for subitem in item)
@@ -29,8 +29,8 @@ def get_time(time: Optional[np.ndarray] = None,
         Total duration of the VCG recordings, default=None
     n_vcg : int, optional
         Number of VCGs being assessed, default=1
-    len_vcg : int, optional
-        Number of data points for each VCG being assessed, None
+    len_vcg : list of int, optional
+        Number of data points for each VCG being assessed, default=None
 
     Returns
     -------
@@ -81,7 +81,7 @@ def convert_time_to_index(time_point: float,
     ----------
     time_point : float
         Time point for which we wish to find the corresponding index. If set to -1, will return the final index
-    time : float or np.ndarray, optional
+    time : list of float or np.ndarray, optional
         Time data from which we wish to extract the index. If set to None, the time will be constructed based on the
         assumed t_start, t_end and dt values
     t_start : float, optional
@@ -185,8 +185,8 @@ def convert_input_to_list(input_data: Any,
     the form [[x11, x21,...,xn1], [x12, x22,...,xn2],...[x1m, x2m,...xnm]]
 
     If the data are not in list form, will:
-        (a) if default_entry==None, will replicate input_data to match n_vcg, e.g. '-' becomes ['-', '-',...]
-        (b) if default_entry=='colour', will return list of RBG values for colours
+        (a) if default_entry==None, will replicate input_data to match n_list, e.g. '-' becomes ['-', '-',...]
+        (b) if default_entry=='colour', will return list of RGB values for colours
         (c) if default_entry=='line', will return list of line entries
         (d) for any other value of default_entry, will reproduce that value
     """
@@ -236,7 +236,7 @@ def convert_input_to_list(input_data: Any,
 
 
 def get_i_colour(axis_handle) -> int:
-    """ Get index appropriate to colour value to plot on a figure (will be 0 if brand new figure) """
+    """ Get index appropriate to colour value to plot on a figure: 0 if there are no lines, else n_lines-1 """
     if axis_handle is None:
         return 0
     else:
@@ -254,8 +254,10 @@ def deprecated_convert_time_to_index(qrs_start: Optional[float] = None,
                                      dt: float = 2) -> Tuple[int, int]:
     """Return indices of QRS start and end points. NB: indices returned match Matlab output
 
-    ..deprecated::
-            This function is depreacted, but is in use due to other functions still using it for the moment
+    The start index is the first time >= qrs_start; the end index is one before the first time >= qrs_end.
+
+    .. deprecated::
+        Still used by vcg_QS.compare_dipole_angles
 
     Parameters
     ----------
@@ -263,7 +265,7 @@ def deprecated_convert_time_to_index(qrs_start: Optional[float] = None,
         Start time to convert to index. If not given, will default to the same as the start time of the entire list
     qrs_end : float or int, optional
         End time to convert to index. If not given, will default to the same as the end time of the entire list
-    time : float, optional
+    time : list of float, optional
         Time data to be used to calculate index. If given, will over-ride the values used for dt/t_start/t_end.
         Default=None
     t_start : float or int, optional
@@ -299,16 +301,17 @@ def deprecated_convert_time_to_index(qrs_start: Optional[float] = None,
 
 
 def check_list_depth(input_list, depth_count=1, max_depth=0, n_args=0):
-    """ Function to calculate the depth of nested loops
+    """ Function to calculate the depth of nested lists
 
-    TODO: Finish this damn code
+    Incomplete: the result is correct for a flat list (depth 1) but not for nested lists, and the recursive calls do
+    not contribute to the returned value.
 
     Parameters
     ----------
     input_list : list
         Input argument to check
     depth_count : int, optional
-        Depth of nested loops thus far
+        Depth of nested lists so far
     max_depth : int, optional
         Maximum expected depth of list, default=0 (not checked)
     n_args : int, optional

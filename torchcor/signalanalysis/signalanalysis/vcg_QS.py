@@ -22,43 +22,48 @@ class Vcg(general.Signal):
 
     Attributes
     ----------
-    ecg_filter : {'butterworth', 'savitzky-golay'}, optional
-        Whether or not a filter was applied to the original ECG data before transformation to VCG
+    ecg_filter : {'butterworth', 'savitzky-golay', None}
+        The `filter` attribute of the ECG from which the VCG was derived
+    spatial_velocity : pd.DataFrame
+        Spatial velocity, set by get_spatial_velocity
 
     Methods
     -------
     get_from_ecg(ecg)
         Converts ECG to VCG
+    get_spatial_velocity(velocity_offset=2, filter_sv=True, low_p=40, order=2)
+        Calculates the spatial velocity
+    get_qrs(threshold_frac_start=0.22, threshold_frac_end=0.54, qrs_window=180, ecg=None)
+        Calculates the QRS start, end and duration
 
     See Also
     --------
-    :py:class:`signalanalysis.signalanalysis.general.Signal : Base class
-    :py:class:`signalanalysis.signalanalysis.ecg.Ecg` : Related class, from which the VCG signal is obtained
+    :py:class:`torchcor.signalanalysis.signalanalysis.general.Signal` : Base class
+    :py:class:`torchcor.signalanalysis.signalanalysis.ecg_QS.Ecg` : Related class, from which the VCG signal is obtained
     """
 
     def __init__(self,
                  ecg: ecg_QS.Ecg,
                  **kwargs):
-        """Sub-method for __init___
+        """Initialise a VCG object from an ECG object
 
-        Will initialise a VCG object, based on an ECG object. When created, filters can be applied to the calculated
-        VCG data (which is separate to any filters applied to the ECG object beforehand), and the number of beats in
-        the signal will be calculated; for both, keyword arguments appropriate to the methods can be passed.
+        When created, filters can be applied to the calculated VCG data (separately from any filter applied to the
+        ECG object), and the signal is split into beats; for both, keyword arguments appropriate to the methods can
+        be passed. A warning is issued if the VCG and ECG beat counts differ.
 
         Parameters
         ----------
-        ecg : signalanalysis.signalanalysis.ecg.Ecg
+        ecg : torchcor.signalanalysis.signalanalysis.ecg_QS.Ecg
             Original ECG data object
 
         See Also
         --------
-        :py:meth:`signalanalysis.signalanalysis.general.Signal.__init__ : Base __init__ method
-        :py:meth:`signalanalysis.signalanalysis.vcg.Vcg.get_from_ecg : Method to convert ECG data to VCG data
-        :py:meth:`signalanalysis.signalanalysis.general.Signal.apply_filter` : Filtering method
-        :py:meth:`signalanalysis.signalanalysis.general.Signal.get_n_beats` : Beat calculation method
+        :py:meth:`torchcor.signalanalysis.signalanalysis.general.Signal.__init__` : Base __init__ method
+        :py:meth:`torchcor.signalanalysis.signalanalysis.vcg_QS.Vcg.get_from_ecg` : Converts ECG data to VCG data
+        :py:meth:`torchcor.signalanalysis.signalanalysis.general.Signal.apply_filter` : Filtering method
+        :py:meth:`torchcor.signalanalysis.signalanalysis.general.Signal.get_beats` : Beat calculation method
         """
         super(Vcg, self).__init__(**kwargs)
-        # self.ecg_filter = ecg.filter
         self.get_from_ecg(ecg)
         if self.filter is not None:
             self.apply_filter(**kwargs)
@@ -71,10 +76,12 @@ class Vcg(general.Signal):
     def get_from_ecg(self, ecg: ecg_QS.Ecg):
         """Convert ECG data to vectorcardiogram (VCG) data using the Kors matrix method
 
+        The leads LI, LII and V1-V6 are mapped to VCG columns x, y, z.
+
         Parameters
         ----------
-        ecg : signalanalysis.signalanalysis.ecg.Ecg
-            List of ECG dataframe data, or ECG dataframe data directly, with dict keys corresponding to ECG outputs
+        ecg : torchcor.signalanalysis.signalanalysis.ecg_QS.Ecg
+            ECG object; its `data` must contain the columns LI, LII and V1-V6
 
         References
         ----------
@@ -110,8 +117,7 @@ class Vcg(general.Signal):
         """Calculate spatial velocity
 
         Calculate the spatial velocity of a VCG, in terms of calculating the gradient of the VCG in each of its x,
-        y and z components, before combining these components in a Euclidian norm. Will then find the point at which the
-        spatial velocity exceeds a threshold value, and the point at which it declines below another threshold value.
+        y and z components, before combining these components in a Euclidean norm.
 
         Parameters
         ----------
@@ -121,14 +127,14 @@ class Vcg(general.Signal):
         filter_sv : bool, optional
             Whether or not to apply filtering to spatial velocity, default=True
         low_p : float, optional
-            Low frequency for bandpass filter, default=40
+            Cut-off frequency (Hz) of the low-pass Butterworth filter, default=40
         order : int, optional
             Order for Butterworth filter, default=2
 
         Returns
         -------
-        self.sv : pd.DataFrame
-            Spatial velocity data, filtered according to input parameters
+        self.spatial_velocity : pd.DataFrame
+            Spatial velocity data (column 'sv'), filtered according to input parameters
 
         Notes
         -----
@@ -170,42 +176,39 @@ class Vcg(general.Signal):
                 qrs_window: float = 180,
                 ecg: Optional["Ecg"] = None,
                 **kwargs):
-        """Calculate the extent of the VCG QRS complex on the basis of max derivative
+        """Calculate the extent of the VCG QRS complex from the spatial velocity
 
-        TODO: Check whether i_qrs_start variable is needed, or can be simplified using DataFrame function
-        TODO: Adapt to search signal containing multiple beats
-
-        Calculate the start and end points, and hence duration, of the QRS complex of a list of VCGs. For each
-        signal, it finds the time at which the spatial elocity of the VCG exceeds a threshold value (the start time),
-        then searches backwards from the end of the VCG to find when this threshold is exceeded (the end time); the
-        start and end thresholds do not necessarily have to be the same. Since this is calulcated through spatial
-        velocity, the parameters used in that function should be remembered when calculating QRS here.
+        Detects a single QRS complex. The start time is the first time at which the spatial velocity exceeds
+        `threshold_frac_start` times its maximum; the end time is the last time within `qrs_window` of the start at
+        which it exceeds `threshold_frac_end` times its maximum. The spatial velocity is computed first if not
+        available, with `kwargs` passed to get_spatial_velocity. If the start cannot be established, or no end is
+        found, the user is asked interactively how to proceed.
 
         Parameters
         ----------
         threshold_frac_start : float, optional
-            Fraction of maximum spatial velocity to trigger start of QRS detection, default=0.15
+            Fraction of maximum spatial velocity to trigger start of QRS detection, default=0.22
         threshold_frac_end : float, optional
-            Fraction of maximum spatial velocity to trigger end of QRS detection, default=0.15
+            Fraction of maximum spatial velocity to trigger end of QRS detection, default=0.54
         qrs_window : float, optional
             Default size of 'window' in which to search for end of QRS complex, default=180ms
-        ecg : signalanalysis.ecg.Ecg, optional
+        ecg : torchcor.signalanalysis.signalanalysis.ecg_QS.Ecg, optional
             ECG data associated with VCG data. Only used if having trouble establishing QRS start, in which case will be
             used to plot ECG data to allow user to determine whether or not the QRS is occurring at the start of the
             simulation, or whether there is a more deep-seated issue with the data.
 
         Returns
         -------
-        self.qrs_start : list of float
-            List of start time of QRS complexes of provided VCGs
-        self.qrs_end : list of float
-            List of end time of QRS complex of provided VCGs
-        self.qrs_duration : list of float
-            List of duration of QRS complex of provided VCGs
+        self.qrs_start : float
+            Start time of the QRS complex
+        self.qrs_end : float
+            End time of the QRS complex
+        self.qrs_duration : float
+            Duration of the QRS complex
 
         See Also
         --------
-        :py:meth:`signalanalysis.vcg.Vcg.get_spatial_velocity` : Method to calculate spatial velocity
+        :py:meth:`torchcor.signalanalysis.signalanalysis.vcg_QS.Vcg.get_spatial_velocity` : Spatial velocity
         """
 
         # Process input arguments
@@ -217,17 +220,15 @@ class Vcg(general.Signal):
         if self.spatial_velocity.empty:
             self.get_spatial_velocity(**kwargs)
 
-        # Determine threshold for QRS complex, then find start of QRS complex. Iteratively remove more of the plot if
-        # the 'start' is found to be 0 (implies it is still getting confused by the preceding wave,
-        # but inspection flag added to allow if just very early QRS).
+        # Determine threshold for QRS complex, then find start of QRS complex. If the threshold is already exceeded at
+        # the first sample (tail of the preceding wave), skip that segment and search again; if more than 50 ms is
+        # skipped, ask the user (the QRS may genuinely start very early).
         sim_sv = self.spatial_velocity.copy()
         threshold_start = sim_sv.max().values * threshold_frac_start
         i_start = np.where(sim_sv > threshold_start)[0]
         while i_start[0] == 0:
-            # Find where the difference between successive values above the threshold is greater than 1,
-            # which indicates a transition from the sequence at the start of the trace (which we want to avoid) to
-            # the next sequence (which is the one we actually want), then retrain with new data (need to reset
-            # threshold value!)
+            # The first gap in the supra-threshold indices ends the initial segment; restart the search after it,
+            # with the threshold recomputed on the remaining data
             i_start_diff = np.diff(i_start)
             i_start = np.where(i_start_diff != 1)[0][0]+1
             t_start = self.spatial_velocity.index[i_start]
@@ -284,13 +285,9 @@ class Vcg(general.Signal):
                 qrs_end_temp = sim_sv_temp[sim_sv_temp > threshold_end]
                 qrs_end_temp.dropna(axis=0, inplace=True)
                 self.qrs_end = qrs_end_temp.index[-1]
-                # i_qrs_end = len(sim_sv) - (np.where(np.flip(sim_sv.values) > threshold_end)[0][0] - 1)
-                # qrs_end.append(sim_sv.index[i_qrs_end])
             except IndexError:
-                # Figure won't plot if using the Qt5Agg backend, for some reason (see
-                # https://github.com/matplotlib/matplotlib/issues/9206 for discussion, but that says it's fixed).
-                # Unable to change backend in any meaningful way to resolve this dispute, so forced to use a block on
-                # the plt.show() command
+                # Block on plt.show(): with some backends (e.g. Qt5Agg, matplotlib issue 9206) the figure does not
+                # appear otherwise
                 _ = signalplot.ecg.plot_ecg(ecg)
                 fig, ax = plt.subplots(1, 1)
                 ax.plot(sim_sv)
@@ -324,13 +321,12 @@ def get_vcg_from_ecg(ecgs: Union[List[pd.DataFrame], pd.DataFrame]) -> List[pd.D
     """Convert ECG data to vectorcardiogram (VCG) data using the Kors matrix method
 
     .. deprecated::
-        The use of this module is deprecated, and the internal class method should be used in preference (
-        signalanalysis.signalanalysis.vcg.Vcg.get_from_ecg())
+        Use :meth:`torchcor.signalanalysis.signalanalysis.vcg_QS.Vcg.get_from_ecg` instead
 
     Parameters
     ----------
     ecgs : list of pd.DataFrame or pd.DataFrame
-        List of ECG dataframe data, or ECG dataframe data directly, with dict keys corresponding to ECG outputs
+        ECG data, with columns LI, LII and V1-V6
 
     Returns
     -------
@@ -380,15 +376,11 @@ def get_qrs_start_end(vcgs: Union[List[pd.DataFrame], pd.DataFrame],
     """Calculate the extent of the VCG QRS complex on the basis of max derivative
 
     .. deprecated::
-        The use of this module is deprecated, and the internal class method should be used in preference (
-        signalanalysis.vcg.Vcg.get_qrs())
+        Use :meth:`torchcor.signalanalysis.signalanalysis.vcg_QS.Vcg.get_qrs` instead
 
-    TODO: Check whether i_qrs_start variable is needed, or can be simplified using DataFrame function
-
-    Calculate the start and end points, and hence duration, of the QRS complex of a list of VCGs. It does this by
-    finding the time at which the spatial velocity of the VCG exceeds a threshold value (the start time), then searches
-    backwards from the end of the VCG to find when this threshold is exceeded (the end time); the start and end
-    thresholds do not necessarily have to be the same.
+    Calculate the start and end points, and hence duration, of the QRS complex of a list of VCGs. The start time is
+    the first time at which the spatial velocity exceeds `threshold_frac_start` times its maximum; the end time is
+    the last time within `qrs_window` of the start at which it exceeds `threshold_frac_end` times its maximum.
 
     Parameters
     ----------
@@ -398,13 +390,13 @@ def get_qrs_start_end(vcgs: Union[List[pd.DataFrame], pd.DataFrame],
         Offset between values in VCG over which to calculate spatial velocity, i.e. 1 will use neighbouring values to
         calculate the gradient/velocity. Default=2
     low_p : float, optional
-        Low frequency for bandpass filter, default=40
+        Cut-off frequency (Hz) of the low-pass Butterworth filter, default=40
     order : int, optional
         Order for Butterworth filter, default=2
     threshold_frac_start : float, optional
-        Fraction of maximum spatial velocity to trigger start of QRS detection, default=0.15
+        Fraction of maximum spatial velocity to trigger start of QRS detection, default=0.22
     threshold_frac_end : float, optional
-        Fraction of maximum spatial velocity to trigger end of QRS detection, default=0.15
+        Fraction of maximum spatial velocity to trigger end of QRS detection, default=0.54
     filter_sv : bool, optional
         Whether or not to apply filtering to spatial velocity prior to finding the start/end points for the threshold
     qrs_window : float, optional
@@ -439,9 +431,9 @@ def get_qrs_start_end(vcgs: Union[List[pd.DataFrame], pd.DataFrame],
     qrs_end = list()
     qrs_duration = list()
     for i_sim, sim_sv in enumerate(sv):
-        # Determine threshold for QRS complex, then find start of QRS complex. Iteratively remove more of the plot if
-        # the 'start' is found to be 0 (implies it is still getting confused by the preceding wave,
-        # but inspection flag added to allow if just very early QRS).
+        # Determine threshold for QRS complex, then find start of QRS complex. While the threshold is exceeded at the
+        # first sample (tail of the preceding wave), drop that sample and search again; once more than 50 ms has been
+        # dropped, ask the user (the QRS may genuinely start very early).
         sim_sv_orig = sim_sv.copy()
         # noinspection PyArgumentList
         threshold_start = sim_sv.max().values * threshold_frac_start
@@ -452,10 +444,8 @@ def get_qrs_start_end(vcgs: Union[List[pd.DataFrame], pd.DataFrame],
 
             i_qrs_start = np.where(sim_sv > threshold_start)[0][0]
             if sim_sv.index[0] > 50:
-                # Figure won't plot if using the Qt5Agg backend, for some reason (see
-                # https://github.com/matplotlib/matplotlib/issues/9206 for discussion, but that says it's fixed).
-                # Unable to change backend in any meaningful way to resolve this dispute, so forced to use a block on
-                # the plt.show() command
+                # Block on plt.show(): with some backends (e.g. Qt5Agg, matplotlib issue 9206) the figure does not
+                # appear otherwise
                 _ = signalplot.ecg.plot(ecgs[i_sim])
                 fig, ax = plt.subplots(1, 1)
                 ax.plot(sim_sv_orig)
@@ -505,13 +495,9 @@ def get_qrs_start_end(vcgs: Union[List[pd.DataFrame], pd.DataFrame],
                 qrs_end_temp = sim_sv_temp[sim_sv_temp > threshold_end]
                 qrs_end_temp.dropna(axis=0, inplace=True)
                 qrs_end.append(qrs_end_temp.index[-1])
-                # i_qrs_end = len(sim_sv) - (np.where(np.flip(sim_sv.values) > threshold_end)[0][0] - 1)
-                # qrs_end.append(sim_sv.index[i_qrs_end])
             except IndexError:
-                # Figure won't plot if using the Qt5Agg backend, for some reason (see
-                # https://github.com/matplotlib/matplotlib/issues/9206 for discussion, but that says it's fixed).
-                # Unable to change backend in any meaningful way to resolve this dispute, so forced to use a block on
-                # the plt.show() command
+                # Block on plt.show(): with some backends (e.g. Qt5Agg, matplotlib issue 9206) the figure does not
+                # appear otherwise
                 _ = signalplot.ecg.plot(ecgs[i_sim])
                 fig, ax = plt.subplots(1, 1)
                 ax.plot(sim_sv)
@@ -548,12 +534,10 @@ def get_spatial_velocity(vcgs: Union[List[pd.DataFrame], pd.DataFrame],
     """Calculate spatial velocity
 
     .. deprecated::
-        The use of this module is deprecated, and the internal class method should be used in preference (
-        signalanalysis.vcg.Vcg.get_spatial_velocity())
+        Use :meth:`torchcor.signalanalysis.signalanalysis.vcg_QS.Vcg.get_spatial_velocity` instead
 
     Calculate the spatial velocity of a VCG, in terms of calculating the gradient of the VCG in each of its x,
-    y and z components, before combining these components in a Euclidian norm. Will then find the point at which the
-    spatial velocity exceeds a threshold value, and the point at which it declines below another threshold value.
+    y and z components, before combining these components in a Euclidean norm.
 
     Parameters
     ----------
@@ -565,7 +549,7 @@ def get_spatial_velocity(vcgs: Union[List[pd.DataFrame], pd.DataFrame],
     filter_sv : bool, optional
         Whether or not to apply filtering to spatial velocity, default=True
     low_p : float, optional
-        Low frequency for bandpass filter, default=40
+        Cut-off frequency (Hz) of the low-pass Butterworth filter, default=40
     order : int, optional
         Order for Butterworth filter, default=2
 
@@ -621,10 +605,10 @@ def get_vcg_area(vcgs: Union[List[pd.DataFrame], pd.DataFrame],
                  matlab_match: bool = False) -> List[float]:
     """Calculate area under VCG curve for a given section (e.g. QRS complex).
 
-    Calculate the area under the VCG between two intervals (usually QRS start and QRS end). This is calculated in two
-    ways: a 'Pythagorean' method, wherein the area under each of the VCG(x), VCG(y) and VCG(z) curves are calculated,
-    then combined in a Euclidean norm, or a '3D' method, wherein the area of the arc traced in 3D space between
-    successive timepoints is calculated, then summed.
+    Calculate the area under the VCG between two time points (usually QRS start and QRS end), by one of two methods:
+    'pythag', wherein the areas under the VCG(x), VCG(y) and VCG(z) curves (trapezium rule) are combined in a
+    Euclidean norm, or '3d', wherein the areas of the triangles formed by the origin and successive points of the VCG
+    loop are summed.
 
     Parameters
     ----------
@@ -633,23 +617,17 @@ def get_vcg_area(vcgs: Union[List[pd.DataFrame], pd.DataFrame],
     limits_start : list of float, optional
         Start times (NOT INDICES) for where to calculate area under curve from, default=0
     limits_end : list of float, optional
-        End times (NOT INDICES) for where to calculate are under curve until, default=end
+        End times (NOT INDICES) for where to calculate area under curve until, default=end
     method : {'pythag', '3d'}, optional
         Which method to use to calculate the area under the VCG curve, default='pythag'
     matlab_match : bool, optional
-        Whether to alter the calculation for start and end indices to match the original Matlab output, from which this
-        module is based, default=False
+        Whether to include one extra sample before the start time, matching the Matlab implementation this function
+        is based on, default=False
 
     Returns
     -------
-    qrs_area_3d : list of float
-        Values for the area under the curve (as defined by the 3D method) between the provided limits for each of the
-        VCGs
-    qrs_area_pythag : list of float
-        Values for the area under the curve (as defined by the Pythagorean method) between the provided limits for each
-        of the VCGs
-    qrs_area_components : list of list of float
-        Areas under the individual x, y, z curves of the VCG, for each of the supplied VCGs
+    vcg_areas : list of float
+        Area under the curve between the provided limits for each of the VCGs, by the requested method
     """
 
     assert method in ['pythag', '3d'], "Unsuitable method requested"
@@ -694,17 +672,17 @@ def get_azimuth_elevation(vcgs: Union[List[pd.DataFrame], pd.DataFrame],
                           t_end: Optional[List[float]] = None) -> Tuple[List[Iterable[float]], List[Iterable[float]]]:
     """Calculate azimuth and elevation angles for a specified section of the VCG.
 
-    Will calculate the azimuth and elevation angles for the VCG at each recorded point, potentially within specified
-    limits (e.g. start/end of QRS)
+    Will calculate the azimuth and elevation angles for the VCG at each recorded point within specified limits
+    (e.g. start/end of QRS). The azimuth is atan2(z, x); the elevation is the angle from the +y axis, acos(y/|v|).
 
     Parameters
     ----------
     vcgs : pd.DataFrame or list of pd.DataFrame
         VCG data to calculate
-    t_start : list of float, optional
-        Start time from which to calculate the angles, default=0
-    t_end : list of float, optional
-        End time until which to calculate the angles, default=end
+    t_start : list of float
+        Start time for each VCG from which to calculate the angles (required)
+    t_end : list of float
+        End time for each VCG until which to calculate the angles (required)
 
     Returns
     -------
@@ -738,25 +716,25 @@ def get_weighted_dipole_angles(vcgs: Union[List[pd.DataFrame], pd.DataFrame],
     """
     Calculate metrics relating to the angles of the weighted dipole of the VCG. Usually used with QRS limits.
 
-    Calculates the weighted averages of both the azimuth and the elevation (inclination above the xy-plane) for a
-    given section of the VCG. Based on these weighted averages of the angles, the unit weighted dipole for that
-    section of the VCG is returned as well.
+    Calculates the averages, weighted by the dipole magnitude, of both the azimuth and the elevation (angle from the
+    +y axis) for a given section of the VCG. Based on these weighted averages of the angles, the unit weighted dipole
+    for that section of the VCG is returned as well.
 
     Parameters
     ----------
     vcgs : pd.DataFrame or list of pd.DataFrame
         VCG data to calculate
-    t_start : list of float, optional
-        Start time from which to calculate the angles, default=0
-    t_end : list of float, optional
-        End time until which to calculate the angles, default=end
+    t_start : list of float
+        Start time for each VCG from which to calculate the angles (required)
+    t_end : list of float
+        End time for each VCG until which to calculate the angles (required)
 
     Returns
     -------
     waa : list of float
         List of Weighted Average Azimuth angles (in radians) for each given VCG
     wae : list of float
-        List of Weighted Average Elevation (above xy-plane) angles (in radians) for each given VCG
+        List of Weighted Average Elevation (from the +y axis) angles (in radians) for each given VCG
     uwd : list of list of float
         x, y, z coordinates for the unit mean weighted dipole for the given (section of) VCGs
     """
@@ -788,7 +766,7 @@ def get_single_vcg_azimuth_elevation(vcg: pd.DataFrame,
                                      t_end: float,
                                      weighted: bool = True) \
         -> Tuple[List[float], List[float], np.ndarray]:
-    """Get the azimuth and elevation data for a single VCG trace, along with the average dipole magnitude.
+    """Get the azimuth and elevation data for a single VCG trace, along with the dipole magnitude.
 
     Returns the azimuth and elevation angles for a single given VCG trace. Can analyse only a segment of the
     VCG if required, and can weight the angles according to the dipole magnitude. Primarily designed as a helper
@@ -811,15 +789,15 @@ def get_single_vcg_azimuth_elevation(vcg: pd.DataFrame,
         List of the azimuth angles for the VCG dipole, potentially weighted according to the dipole magnitude at the
         associated time
     phi : list of float
-        List of the elevation above xy-plane angles for the VCG dipole, potentially weighted according to the dipole
-        magnitude at the associated time
+        List of the elevation angles (from the +y axis) for the VCG dipole, potentially weighted according to the
+        dipole magnitude at the associated time
     dipole_magnitude : np.ndarray
         Array containing the dipole magnitude at all points throughout the VCG
     """
     sim_vcg = vcg.loc[t_start:t_end]
     dipole_magnitude = np.linalg.norm(sim_vcg, axis=1)
 
-    # Calculate azimuth (theta, ranges (-pi,pi]) and elevation (phi, ranges (0, pi]), potentially weighted or not.
+    # Azimuth theta = atan2(z, x) in (-pi, pi]; elevation phi = acos(y/|v|) in [0, pi]; optionally weighted by |v|
     if weighted:
         theta = [atan2(sim_vcg_t[2], sim_vcg_t[0])*dipole_magnitude_t for (sim_vcg_t, dipole_magnitude_t) in
                  zip(sim_vcg, dipole_magnitude)]
@@ -840,19 +818,18 @@ def get_dipole_magnitudes(vcgs: Union[List[pd.DataFrame], pd.DataFrame],
         -> Tuple[List[np.ndarray], List[float], List[float], List[List[float]], List]:
     """Calculates metrics relating to the magnitude of the weighted dipole of the VCG
 
-    Returns the mean weighted dipole, maximum dipole magnitude,(x,y.z) components of the maximum dipole and the time
-    at which the maximum dipole occurs
+    Returns the dipole magnitude time course, mean dipole magnitude, maximum dipole magnitude, (x, y, z) components of
+    the maximum dipole and the time at which the maximum dipole occurs
 
     Parameters
     ----------
     vcgs : pd.DataFrame or list of pd.DataFrame
         VCG data to calculate
-    t_start : list of float, optional
-        Start time from which to calculate the magnitude, default=0 (for any other value to be recognisable,
-        time variable must be given)
-    t_end : list of float, optional
-        End time until which to calculate the magnitudes, default=end (for any other value to be recognisable,
-        time variable must be given)
+    t_start : float or list of float, optional
+        Start time from which to calculate the magnitude, default=0
+    t_end : float or list of float, optional
+        End time until which to calculate the magnitudes, default=-1. Used as a label-based slice
+        ``vcg.loc[t_start:t_end]``, so -1 does not denote the end of the data
 
     Returns
     -------
@@ -863,7 +840,7 @@ def get_dipole_magnitudes(vcgs: Union[List[pd.DataFrame], pd.DataFrame],
     max_dipole_magnitude : list of float
         Maximum magnitude of the VCG
     max_dipole_components : list of list of float
-        x, y, z components of the dipole at is maximum value
+        x, y, z components of the dipole at its maximum value
     max_dipole_time : list of float
         Time at which the maximum magnitude of the VCG occurs
     """
@@ -981,7 +958,13 @@ def compare_dipole_angles(vcg1: pd.DataFrame,
     convert_to_degrees : bool, optional
         Whether to convert the angles from radians to degrees, default=False
     matlab_match : bool, optional
-        Whether to extract the data segment to match Matlab output or to use simpler Python, default=False
+        Whether to choose the comparison indices as in the Matlab implementation (shifted by one, at tenths of the
+        interval) rather than evenly spaced with np.linspace, default=False
+
+    Notes
+    -----
+    Times are converted to indices with tools.python.deprecated_convert_time_to_index using its default time grid
+    (0 to 200 ms in steps of 2 ms), not the time index of the VCGs.
 
     Returns
     -------
@@ -1035,7 +1018,7 @@ def compare_dipole_angles(vcg1: pd.DataFrame,
 def plot_metric_change(metrics, metrics_phi, metrics_rho, metrics_z, metric_name, metrics_lv=None,
                        labels=None, scattermarkers=None, linemarkers=None, colours=None, linestyles=None,
                        layout=None, axis_match=True, no_labels=False):
-    """ Function to plot all the various figures for trend analysis in one go. """
+    """ Plot a metric against scar volume, scar area and scar extent in phi, rho and z (hard-coded scar data). """
     plt.rc('text', usetex=True)
 
     """ Underlying constants (volumes, sizes, labels, etc.) """
@@ -1127,7 +1110,6 @@ def plot_metric_change(metrics, metrics_phi, metrics_rho, metrics_z, metric_name
         ax['phi_septum'] = fig.add_subplot(gs[1, 2])
         ax['rho'] = fig.add_subplot(gs[2, 2])
         ax['z'] = fig.add_subplot(gs[3, 2])
-        # plt.setp(ax['y'].get_yticklabels(), visible=False)
         gs.update(left=0.05, right=0.95, bottom=0.05, top=0.95, wspace=0.09, hspace=0.25)
     elif layout == 'figures':
         fig = {key: plt.figure() for key in keys}
@@ -1144,9 +1126,6 @@ def plot_metric_change(metrics, metrics_phi, metrics_rho, metrics_z, metric_name
     for (metric, volume, label, colour, scattermarker) in zip(metrics, volumes, labels, colours, scattermarkers):
         ax['volume'].plot(volume, metric, label=label, linestyle='None', color=colour, marker=scattermarker,
                           markersize=10, markeredgewidth=3, markerfacecolor='none')
-    # ax['volume'].plot(volume_lv, metric_lv, '+', label='LV', markersize=10, markeredgewidth=3, color='C0')
-    # ax['volume'].plot(volume_septum, metric_septum, 'o', markersize=10, markeredgewidth=3, label='Septum',
-    #                       markerfacecolor='none', color='C1')
     if no_labels:
         plt.setp(ax['volume'].get_xticklabels(), visible=False)
         plt.setp(ax['volume'].get_yticklabels(), visible=False)
@@ -1159,9 +1138,6 @@ def plot_metric_change(metrics, metrics_phi, metrics_rho, metrics_z, metric_name
     for (metric, area, label, colour, scattermarker) in zip(metrics, areas, labels, colours, scattermarkers):
         ax['area'].plot(area, metric, label=label, linestyle='None', color=colour, marker=scattermarker,
                           markersize=10, markeredgewidth=3, markerfacecolor='none')
-    # ax['area'].plot(area_lv_norm, metric_lv, '+', label='LV', markersize=10, markeredgewidth=3, color='C0')
-    # ax['area'].plot(area_septum_norm, metric_septum, 'o', markersize=10, markeredgewidth=3, label='Septum',
-    #                 markerfacecolor='none', color='C1')
     if no_labels:
         plt.setp(ax['area'].get_xticklabels(), visible=False)
         plt.setp(ax['area'].get_yticklabels(), visible=False)
@@ -1177,7 +1153,6 @@ def plot_metric_change(metrics, metrics_phi, metrics_rho, metrics_z, metric_name
         else:
             ax['phi_septum'].plot(metric, label=label, linestyle=linestyle, color=colour, marker=marker,
                                   linewidth=3)
-    # ax['phi_lv'].plot(metric_phi_lv, 'o-', label='LV', linewidth=3, color='C0')
     ax['phi_lv'].set_xticks(list(range(len(legend_phi_lv))))
     if no_labels:
         plt.setp(ax['phi_lv'].get_xticklabels(), visible=False)
@@ -1188,7 +1163,6 @@ def plot_metric_change(metrics, metrics_phi, metrics_rho, metrics_z, metric_name
         ax['phi_lv'].set_xlabel(r'$\phi$')
 
     # Phi (septum)
-    # ax['phi_septum'].plot(metric_phi_septum, 'o-', label='Septum', linewidth=3, color='C1')
     ax['phi_septum'].set_xticks(list(range(len(legend_phi_septum))))
     if no_labels:
         plt.setp(ax['phi_septum'].get_xticklabels(), visible=False)
@@ -1202,8 +1176,6 @@ def plot_metric_change(metrics, metrics_phi, metrics_rho, metrics_z, metric_name
     for (metric, label, colour, marker, linestyle, metric_lv) in zip(metrics_rho, labels, colours, linemarkers,
                                                                      linestyles, metrics_lv):
         ax['rho'].plot(metric, label=label, linestyle=linestyle, color=colour, marker=marker, linewidth=3)
-    # ax['rho'].plot(metric_rho_lv, 'o-', label='LV', linewidth=3, color='C0')
-    # ax['rho'].plot(metric_rho_septum, 'o-', label='Septum', linewidth=3, color='C1')
     ax['rho'].set_xticks(list(range(len(legend_rho))))
     if no_labels:
         plt.setp(ax['rho'].get_xticklabels(), visible=False)
@@ -1217,8 +1189,6 @@ def plot_metric_change(metrics, metrics_phi, metrics_rho, metrics_z, metric_name
     for (metric, label, colour, marker, linestyle, metric_lv) in zip(metrics_z, labels, colours, linemarkers,
                                                                      linestyles, metrics_lv):
         ax['z'].plot(metric, label=label, linestyle=linestyle, color=colour, marker=marker, linewidth=3)
-    # ax['z'].plot(metric_z_lv, 'o-', label='LV', linewidth=3, color='C0')
-    # ax['z'].plot(metric_z_septum, 'o-', label='Septum', linewidth=3, color='C1')
     ax['z'].set_xticks(list(range(len(legend_z))))
     if no_labels:
         plt.setp(ax['z'].get_xticklabels(), visible=False)
@@ -1267,9 +1237,7 @@ def plot_metric_change_barplot(metrics_cont, metrics_lv, metrics_sept, metric_la
     else:
         print("Invalid argument given for layout")
         return None, None
-    # fig, ax = plt.subplots()
 
-    # index = np.arange(len(metrics_cont))
     index = [0, 1, 2]
     bar_width = 1.2
     opacity = 0.8
@@ -1283,16 +1251,6 @@ def plot_metric_change_barplot(metrics_cont, metrics_lv, metrics_sept, metric_la
         ax.set_xticks([])
     axes[-1].legend()
 
-    # """ Plot bar charts """
-    # plt.bar(index-bar_width, metrics_cont, bar_width, label='Control')
-    # plt.bar(index, metrics_lv, bar_width, label='LV Scar')
-    # plt.bar(index+bar_width, metrics_sept, label='Septum Scar')
-    #
-    # """ Add labels """
-    # ax.set_ylabel('Fractional Change')
-    # ax.legend()
-    # ax.set_xticklabels(index, metric_labels)
-
     return fig, axes
 
 
@@ -1304,7 +1262,6 @@ def plot_density_effect(metrics, metric_name, metric_labels=None, density_labels
         'text.latex.preamble': [r'\usepackage{amsmath}']
     }
     plt.rcParams.update(preamble)
-    # plt.rc('text', usetex=True)
 
     """ Process input arguments. """
     if not isinstance(metrics[0], list):

@@ -2,7 +2,7 @@
 
     python -m demo.mechanics.land.p3 --device cuda:1 --mesh 2 12 24 --out results/p3
 
-The geometry and measurements are shared with P2. The existing mechanics
+The geometry and measurements are shared with P2. The library's mechanics
 solver receives an anisotropic passive law, the paper's reference fibre field,
 60 kPa active second Piola stress, and 15 kPa endocardial follower pressure.
 Pressure and activation increase proportionally during continuation.
@@ -29,8 +29,8 @@ PRESSURE = 15.                                  # kPa, at full load
 ACTIVE_TENSION = 60.                            # prescribed second Piola stress, kPa
 MESHES = [(1, 6, 12), (2, 12, 24), (3, 16, 32), (4, 20, 40)]
 
-# Refined FEniCS participant results, not an exact solution or all-code consensus.
-# Pinned source: validation/takeover/reference/peppu_summary_results.txt.
+# Refined results of one benchmark participant, not an exact solution or an
+# all-code consensus.
 APEX = dict(endo=-12.347, epi=-15.452)
 TOLERANCE = .01                                 # our position comparison criterion
 TWIST_GUIDE = (1.3, 1.8)                        # approximate main cluster, figure 11
@@ -78,9 +78,8 @@ def solve_ventricle(divisions=(2, 12, 24), order: int = 2, device=None,
     fixed = DirichletBC.on_surface(mesh, "base")
     load = FollowerPressure.on_surface(mesh, "endo", PRESSURE)
 
-    # 4. Reuse the nonlinear solver, at its defaults.  Starting from a 0.4%
-    #    increment, as one benchmark participant did, was a workaround for an
-    #    earlier solver; it now only costs 30% for the same answer.
+    # 4. The nonlinear solver at its defaults.  A 0.4% first increment, as one
+    #    benchmark participant used, costs about 30% more for the same answer.
     sim = Mechanics(mesh, material, axes=axes, boundary=[fixed, load],
                     bulk_modulus=bulk_modulus)
     if verbose:

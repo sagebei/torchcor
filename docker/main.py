@@ -11,7 +11,8 @@ simulation_time = 600
 # time interval
 dt = 0.01
 
-# Load in the ionic model, such as MitchellSceaffer, CourtemancheRamirezNattel, or TenTussherPanfilov
+# The ionic model: modified Mitchell-Schaeffer (ModifiedMS2v); CourtemancheRamirezNattel or
+# TenTusscherPanfilov can be used instead
 ionic_model = ModifiedMS2v(dt, dtype=dtype)
 ionic_model.u_gate = 0.1
 ionic_model.u_crit = 0.1
@@ -23,7 +24,7 @@ ionic_model.tau_close = 185.0
 case_name = "Case_10"
 mesh_dir = Path("/app") / case_name
 
-# 1. Initialise the Mondomain model
+# 1. Initialise the Monodomain model
 simulator = Monodomain(ionic_model, T=simulation_time, dt=dt, dtype=dtype)
 # 2. Load in the mesh files (.pts .elem .lon)
 simulator.load_mesh(path=mesh_dir, unit_conversion=1000)
@@ -40,7 +41,7 @@ simulator.solve(a_tol=1e-5,              # absolute tolerance
                 max_iter=100,            # maximum number of iterations for each CG calculation
                 calculate_AT_RT=True,    # keep track of local activation time (LAT)
                 linear_guess=True,
-                snapshot_interval=1,     # save the soluation after every 1 ms
+                snapshot_interval=1,     # save the solution every 1 ms
                 verbose=True,
                 result_path="./atrium")  # the folder in which the results are saved
 

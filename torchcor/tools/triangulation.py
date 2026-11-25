@@ -9,11 +9,11 @@ from tools.carpmeshwriter import CarpMeshWriter
 def element_contravariant_basis(elemtype: str,VertPts : np.ndarray,localcoords: list=[]):
     """function element_contravariant_basis(elemType, VertPts,localcoords=[])
     This function evaluates the contravariant basis and the measure
-    of an element of type  elemtype.
+    of an element of type elemtype ('Edges', 'Trias' or 'Tetras').
     Input:
       * VertPts the space position of the element vertices
          Each row corresponds to a point      
-      * localCoords = []  local coordinates of the point where the base is evaluated
+      * localCoords = []  unused (linear elements: one basis per element)
     Output:
       * vi contra-variant basis vectors
       * meas: the element measure
@@ -37,10 +37,10 @@ def Edge_contravariant_basis(VertPts: np.ndarray,localcoords: list = []) -> dict
     Input:
       * VertPts the space position of the element vertices
          Each row corresponds to a point      
-      * localCoords = [] is a dummy input for signature consistence with 
-        (future) functions defined on non-linear elements.
+      * localCoords = [] is unused; all element functions share this signature.
     Output:
-      * v1, v2, v3: covariant basis
+      * v1: contravariant vector of the edge direction; v2, v3: the
+        remaining contravariant vectors (orthogonal complement)
       * meas: the edge measure (length)
     """ 
     try:
@@ -56,7 +56,7 @@ def Edge_contravariant_basis(VertPts: np.ndarray,localcoords: list = []) -> dict
         covbT[0,:] = v10
         covbT[1,:] = v20
         covbT[2,:] = v30
-        # first two column is the contravariant basis in tangent space
+        # first column is the contravariant vector of the tangent direction
         contrb     = np.linalg.inv(covbT)
         v1contra   = contrb[:,0]
         v2contra   = contrb[:,1]
@@ -75,11 +75,10 @@ def Triangle_contravariant_basis(VertPts: np.ndarray,localcoords: list =[]) -> d
     Input:
       * VertPts the space position of the element vertices
          Each row corresponds to a point      
-      * localCoords = [] is a dummy input for signature consistence with 
-        (future) functions defined on non-linear elements.
+      * localCoords = [] is unused; all element functions share this signature.
     Output:
       * v1, v2: contra-variant basis vectors
-      * v3: the normal vector to the contravariant space
+      * v3: the unit normal to the triangle
       * meas: the triangle measure (area)
     """ 
     try:
@@ -113,8 +112,7 @@ def Tetrahedron_contravariant_basis(VertPts: np.ndarray,localcoords: list = []) 
     Input:
       * VertPts the space position of the element vertices.
         Each row corresponds to a point
-      * localCoords = [] is a dummy input for signature consistence with 
-        (future) functions defined on non-linear elements.#
+      * localCoords = [] is unused; all element functions share this signature.
     Output:
       * v1, v2,v3: contra-variant basis vectors
       * meas: the tetrahedron measure (volume)
@@ -143,9 +141,8 @@ def Tetrahedron_contravariant_basis(VertPts: np.ndarray,localcoords: list = []) 
 
 class Triangulation:
     """
-    Class Triangulation
-    This class defines a domain from Triangulation for numerical simulations.
-    It collects the domain mesh and the properties such as fibre directions and conductivities.
+    A simulation domain built from a mesh: points, elements and fibres, plus
+    derived data (connectivity, contravariant bases, point region IDs).
     """
     def __init__(self):
         self._Pts : np.ndarray          = None
@@ -183,8 +180,8 @@ class Triangulation:
 
     def readMesh(self,filename: str):
         """function readMesh(filename)
-        determines the mesh format from the file extension
-        (.pts/.elem/.lon files or a binary .pkl file) and reads a mesh 
+        reads a mesh: a name without extension is the prefix of .pts/.elem/.lon
+        files, a .pkl name a pickled mesh; other extensions raise.
         """
         fname = os.path.split(filename)[-1]
         tmp    = fname.rfind('.') 
@@ -198,7 +195,7 @@ class Triangulation:
             
     
     def saveMesh(self,foutName: str):
-        """function savemesh(foutName)
+        """function saveMesh(foutName)
         saves the mesh in .pkl format.
         This function saves points, elements and fibres only
         """
@@ -247,9 +244,9 @@ class Triangulation:
 
 
     def contravariant_basis(self,storeCbas: bool = False) -> dict:
-        """ function connectivity=contravariant_basis(storeCbas=False)
-        returns the contravariant basis evaluated on each element.
-        For non-linear elements, it is evaluated at Gauss Points (NOT implemented yet!)
+        """ function cbasis=contravariant_basis(storeCbas=False)
+        returns the contravariant basis and measure of each element
+        (linear elements only: one basis per element).
         When storeCbas = True, it keeps a copy of the contravariant_basis
         as an internal variable, avoiding recomputing in subsequent calls.
         """
@@ -265,7 +262,7 @@ class Triangulation:
     def point_region_ids(self,storeIDs: bool = False) -> np.ndarray:
         """ function regionIds = point_region_ids(storeIDs=False)
         returns the region IDs associated to the mesh vertices.
-        When storeIDs = True, it keeps a copy of the point IDs
+        When storeIDs = True, it keeps a copy of the point region IDs
         as an internal variable, avoiding recomputing in subsequent calls.
         """
         if self._pointRegIDs is None:
@@ -279,12 +276,11 @@ class Triangulation:
 
     def element_contravariant_basis(self,elemtype : str, elemID : int, localcoords : list =[]) -> dict:
         """function element_contravariant_basis(elemtype,elemID,localcoords=[])
-        computes the contravariant basis at coordinates localcoords for the 
-        element elemID of type elemType
+        computes the contravariant basis of the element elemID of type elemtype
         Input:
             elemtype:     the type of element
             elemID:       the element ID
-            localcoords:  the point (in local coordinates) where the contravariant basis is computed
+            localcoords:  unused (linear elements: one basis per element)
         Output:
             a python dict with:
               v{1,2,3}: the contravariant basis vectors
@@ -317,7 +313,7 @@ class Triangulation:
 
     def release_point_region_ids(self):
         """function  release_point_region_ids
-        deletes the numpy array of the point region IDs releases the memory
+        deletes the numpy array of the point region IDs and releases the memory
         """    
         if self._pointRegIDs is not None:
             del self._pointRegIDs
@@ -384,8 +380,8 @@ class Triangulation:
 
 
     def __compute_contravariant_basis(self) -> dict:
-        '''Temporary implementation; will be modified in the future
-        to take into account of Gauss Nodes for non-linear Elements
+        '''Contravariant basis and measure of every element, one per element
+        (linear elements only).
         '''
         print('computing the contravariant basis and the element measures')
         contravbasis = {}
@@ -409,7 +405,7 @@ class Triangulation:
 
     def __compute_point_region_ids(self) -> np.ndarray:
         '''This function assigns to each point the region ID
-        taking the most recurrent region ID of the elements
+        taking the most frequent region ID of the elements
         that have the point as a vertex.       
         '''
         print('Associating a region ID to points')

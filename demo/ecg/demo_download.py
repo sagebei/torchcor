@@ -5,7 +5,7 @@ Download and prepare the heart-torso model used by demo_ecg.py
 Data: KCL whole-torso computational models (Qian, Bishop et al., King's
 College London; Zenodo 10.5281/zenodo.7253863, CC-BY-4.0).  Torso 3 is used:
 of the five it gives the most typical healthy 12-lead ECG with these settings.
-The mesh is in openCARP format (.pts/.elem/.lon, um) with fibres in the
+The mesh is in .pts/.elem/.lon format (um), with fibres in the
 ventricles (tag 34 RV wall, 35 LV wall).
 
 Steps (results written to ~/torchcor_data/input/ecg):
@@ -35,7 +35,7 @@ DATA = Path.home() / "torchcor_data" / "input" / "ecg"
 TORSO = "KCL_torso3"
 ZENODO = f"https://zenodo.org/records/7253863/files/{TORSO}.zip?download=1"
 
-TORSO_DIR = DATA / TORSO                 # full heart-torso mesh (CARP, um)
+TORSO_DIR = DATA / TORSO                 # full heart-torso mesh (.pts/.elem/.lon, um)
 HEART_DIR = DATA / "heart"               # extracted ventricles
 PACING_DIR = DATA / "pacing"
 ELECTRODE_FILE = DATA / "electrodes" / "lf_src.vtx"

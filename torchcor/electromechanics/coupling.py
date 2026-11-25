@@ -101,16 +101,16 @@ class ActiveTensionDriver:
 
     The stretch rate of each step is the change in stretch over the step
     divided by its length.  That is exact for the straight lines HeldStretch
-    draws, including the step that ends a mechanics interval, where the rate
-    ``at(t)`` reports is already zero and was lost.
+    draws, including the step that ends a mechanics interval, on which
+    ``at(t)`` already reports a zero rate.
 
     A bare callable is deliberately refused: a stretch that jumps at each
     mechanics solve, rather than ramping as HeldStretch does, would give a
     rate hundreds of times too large on the step where it jumps.
 
-    ``record_every`` in milliseconds keeps tension and calcium on the device;
-    ``None`` records nothing, which is the point of a callback.  The solver
-    reuses its buffers, so anything kept here is cloned.
+    ``record_every`` (ms) records tension and calcium at that interval, kept
+    on the device; ``None`` records nothing.  The solver reuses its buffers,
+    so anything kept here is cloned.
     """
 
     def __init__(self, model, stretch=None, record_every=None):
@@ -230,9 +230,9 @@ class ActiveStressCoupling:
         self.reference_stretch = reference_stretch
         self.active = None if active is None else active.reshape(-1, 1)
         self.solver_options = solver_options
-        # A circulation pressure iteration revisits this same problem many
-        # times.  Keep the Krylov work buffers and its optional CUDA graph,
-        # rather than constructing them again for each trial pressure.
+        # Solvers cached per load-step count: a cavity-pressure iteration
+        # solves this problem many times, and each solver keeps its Krylov
+        # work buffers and optional CUDA graph across trial pressures.
         self._solvers = {}
         self.displacement = None
         self.report = None
@@ -322,8 +322,8 @@ class ActiveStressCoupling:
         For stabilization, pass the exact cell stretch returned by
         :meth:`stretch` at the accepted geometry as ``reference_stretch_cell``.
         Averaging it to nodes and back changes nonuniform stretches and makes
-        the correction nonzero even when the geometry has not moved. The
-        nodal reference remains available for existing callers; the two
+        the correction nonzero even when the geometry has not moved.
+        ``reference_stretch_nodal`` is the nodal alternative; the two
         reference arguments are mutually exclusive.
         """
         reference_cell = None

@@ -7,7 +7,8 @@ The equations are independently expressed here as a small NumPy ODE system.
 
 External pressures use mmHg, volumes mL, flows mL/s and time seconds. Geometry
 parameters use explicitly named mm and mm² fields and are converted to SI
-internally. No input-file conventions or reference clock changes live here.
+internally. Input-file parsing and unit or clock conversion are left to the
+caller.
 """
 
 from dataclasses import dataclass
@@ -33,8 +34,8 @@ class CircAdaptParameters:
     ``valve_open_area_mm2`` includes any specified stenosis; leak areas use
     the same mm² units. Tube reference areas precede valve stenosis.
 
-    By the established 2015 initialization, omitted valve lengths all equal
-    the square root of the original aortic reference area. Omitted initial
+    As in the CircAdapt 2015 initialization, omitted valve lengths all equal
+    the square root of the aortic tube reference area. Omitted initial
     tube volumes equal reference area times length. All physical coefficients
     are explicit; a parameter object requires no external files.
     """
@@ -187,7 +188,8 @@ class CircAdapt:
         cavity_v = y[:, self.columns] * 1e-6
         if (cavity_v <= 0).any():
             raise RuntimeError("a cardiac cavity collapsed to nonpositive volume")
-        # Eq38: cavity long axis and flow cross section. PDE pressures have no Z.
+        # Eq. 38: cavity long axis and flow cross-section. Chamber pressures
+        # are imposed externally and have no wave impedance (Z = 0).
         long_axis = 2 * (cavity_v + self.wall_volume / 2) ** (1 / 3)
         area[:, self.columns] = (cavity_v + self.wall_volume / 10) / long_axis
         peripheral = self.peripheral_flows(tube_p)
@@ -205,8 +207,8 @@ class CircAdapt:
         forward_area = np.minimum(self.open_area, external)
         backward_area = np.minimum(self.leak_area, external)
         x = 40 * self.rho * q * abs(q) * 1e-12 / forward_area**2
-        # Released 2015 source: sqrt(x / sqrt(x²+dp²+20Pa²)) for forward
-        # flow against backward pressure. 20Pa avoids zero division.
+        # As in the released CircAdapt 2015 source: sqrt(x / sqrt(x²+dp²+20Pa²))
+        # for forward flow against backward pressure. 20Pa avoids zero division.
         radius = np.sqrt(x * x + (drop * MMHG_PA) ** 2 + 20.0**2)
         closing_fraction = np.sqrt(np.maximum(x / radius, 0.0))
         valve_area = np.where(drop >= 0, forward_area,

@@ -4,8 +4,9 @@ import sys
 
 
 class IGBReader:
-    """ 
-    class IGBReader: reads an igb file
+    """
+    Reads an IGB file: a 1024-byte text header followed by float32 data,
+    returned as an (nt, nx) array.
     """
     
     def __init__(self):
@@ -23,7 +24,7 @@ class IGBReader:
         try:
             parsed_header = self.__parse_header()
 
-            #now read the data and create an array        
+            # the data follow the header (256 float32 slots = 1024 bytes)
             with open(self.__filename,'rb') as f:
                 y = np.fromfile(f,'f4')
             y        = y[self.__head_size:]
@@ -39,7 +40,7 @@ class IGBReader:
                 print('Discarding the last {} elements'.format(self.__ndiff))
                 y  = y[:ntot] 
             elif(nentries<ntot):  
-                #less values than expected nentries<ntot
+                # fewer values than expected: keep the complete time steps
                 nt = nentries//nx
                 if(nt==0):
                     print('ERROR: y too short!')
@@ -99,7 +100,7 @@ class IGBReader:
         return(self.__header['z'])
 
     def dim_t(self) ->float:
-        """dim_t(): returns the temporal dimension""" 
+        """dim_t(): returns the time span of the data (header 'dim_t')""" 
         return(self.__header['dim_t'])
     
     def dt(self) ->float:
@@ -139,7 +140,7 @@ class IGBReader:
                         parsed_header[key]=float(val)
                 else:
                     parsed_header[key]=val            
-            # Now add some keys that might miss
+            # defaults for keys missing from the header
             if not 'y' in parsed_header.keys():
                 parsed_header['y'] = int(1)            
             if not 'z' in parsed_header.keys():
