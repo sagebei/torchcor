@@ -167,15 +167,6 @@ Fast electrical and contraction dynamics advance between mechanical updates. A S
 
 An anatomical coupled problem requires myocardial geometry, fibre directions, cavity surfaces, mechanical supports, activation settings and circulation parameters.
 
-<details>
-<summary><strong>⚙️ Built-in tissue models and numerical methods</strong></summary>
-
-- **Ionic models (10 built-in):** Courtemanche–Ramirez–Nattel, ten Tusscher–Panfilov, O’Hara–Rudy, ToR–ORd, ToR–ORd-dynCl, and TWorld, alongside reduced models including Aliev–Panfilov, Bueno–Orovio, Mitchell–Schaeffer, and Modified Mitchell–Schaeffer (`ModifiedMS2v`). See [`torchcor/ionic`](torchcor/ionic).
-- **Mechanical materials:** Neo-Hookean, Guccione and Holzapfel–Ogden laws, prescribed or calcium-driven active stress, and spatially varying fibre orientations.
-- **Mechanical discretization:** tetrahedral and hexahedral finite elements, follower pressure loads, prescribed displacements, elastic or viscous supports, and generalized-α time integration.
-- **Solvers:** sparse finite element assembly, Newton–Krylov iterations, Jacobi and block-Jacobi preconditioning, and algebraic multigrid for large mechanical systems.
-
-</details>
 
 <a id="examples-and-verification"></a>
 
