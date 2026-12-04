@@ -1,6 +1,8 @@
 """Four-chamber cardiac electromechanics with TorchCor: five beats of one heart.
 
     python main.py [--beats 5] [--device cuda:0] [--out results]
+                   [--pericardium {continuous,reanchor,beats-only}] [--fix-veins]
+                   [--land-rate-from MS]
 
 A self-contained example. Every parameter is set below, and only the heart's
 mesh is read from disk: nodes, tetrahedra with region tags, fibres and sheets,
@@ -10,13 +12,23 @@ patient (combination 1267 of the HCM3 cohort). The run has four stages:
 
 1. Unloading: find the stress-free geometry that the start pressures inflate
    back onto the imaged heart (torchcor.mechanics.Unloading).
-2. Loading: inflate the unloaded heart to the start pressures, then put the
-   pericardium at rest there.
+2. Loading: inflate the unloaded heart to the start pressures.  The
+   pericardial springs then carry on into the beats as --pericardium says:
+   - continuous (default): unchanged, acting on the displacement from the
+     unloaded heart throughout, so loading runs straight into the beats;
+   - reanchor: at rest at the loaded shape, with a pressure taking over the
+     force they carried;
+   - beats-only: left out of unloading and loading, then joining the beats at
+     rest at the loaded shape.
+   With --fix-veins, the right pulmonary vein and
+   superior vena cava surfaces (RPVs, SVC) are held fixed instead of on
+   springs, in unloading, loading and the beats.
 3. The circulation: CircAdapt, coupled to the four cavity volumes.
 4. The beats:
    - reaction-eikonal activation from the sinus node and the fascicles;
    - ToR-ORd-dynCl in the ventricles and Courtemanche in the atria;
-   - Land contraction;
+   - Land contraction, using the fibre stretch rate throughout, or only from
+     --land-rate-from MS on;
    - mechanics every millisecond.
 
 Before the beats, each cell model is paced alone at the heart's rate until
@@ -24,13 +36,16 @@ its calcium transient is steady, with Land beside it at fixed length over the
 last beats; every node of a region starts from that state.
 
 Writes, in --out: pv.csv (pressures, volumes and flows at every mechanics
-step), pv_loops_beat<N>.png, vtk/heart_*.vtk (the surface every 10 ms), and
-unloaded.pt and <cell model>.pt (the unloaded nodes and each cell model's paced
-state), which a later run reuses.
+step), pv_loops_beat<N>.png, vtk/heart_*.vtk (the surface every 10 ms),
+timing.json (run time by stage, Newton iterations and peak GPU memory), and
+unloaded*.pt (one per choice of supports) and <cell model>.pt (the unloaded
+nodes and each cell model's paced state), which a later run reuses.
 """
 
 import argparse
+import json
 import os
+import sys
 import time
 from pathlib import Path
 
@@ -51,7 +66,8 @@ from torchcor.electromechanics.regions import nodal_regions
 from torchcor.electrophysiology import PrePace, ReactionEikonal
 from torchcor.ionic import CourtemancheRamirezNattel, ToRORdDynCl
 from torchcor.mechanics import Mechanics
-from torchcor.mechanics.boundary import FollowerPressure, RobinBC, normal_spring_pressure
+from torchcor.mechanics.boundary import (DirichletBC, FollowerPressure, RobinBC,
+                                         normal_spring_pressure)
 from torchcor.mechanics.dynamics import FirstOrderDynamicSolver
 from torchcor.mechanics.material import (CompositeMaterial, GuccioneMaterial, IsochoricMaterial,
                                          MaterialAxes, NeoHookeanMaterial, VolumetricPenalty)
@@ -122,9 +138,11 @@ KAPPA = 1000.0
 
 # --- Supports: springs on surfaces, kPa/mm.  The pericardium acts normal to
 #     the epicardium only, scaled element by element by pericardium_scale.dat.
-SPRINGS = {"epicardium_for_sim": dict(stiffness=12.667, normal_only=True, scaled=True),
+PERICARDIUM = "epicardium_for_sim"
+SPRINGS = {PERICARDIUM: dict(stiffness=12.667, normal_only=True, scaled=True),
            "RPVs": dict(stiffness=1.0, normal_only=False, scaled=False),
            "SVC": dict(stiffness=1.0, normal_only=False, scaled=False)}
+VEINS = ("RPVs", "SVC")                       # held fixed instead with --fix-veins
 
 # --- Mechanics in time: first-order dynamics with Rayleigh damping.
 DYNAMICS = dict(density=1.06, rho_infinity=0.0, mass_damping=0.1, stiffness_damping=0.1)
@@ -196,12 +214,18 @@ def passive_tissue(tags, unloading):
     return VolumetricPenalty(CompositeMaterial(guccione, IsochoricMaterial(neo_hookean)), KAPPA)
 
 
-def loads_and_supports(mesh, owners, pressure):
+def loads_and_supports(mesh, owners, pressure, omit=(), fixed=()):
     """Pressure ``pressure[c]`` (kPa, a number or a function of time) on each cavity
-    lining, and the springs."""
+    lining, and the springs, except those on the surfaces in ``omit``; the
+    surfaces in ``fixed`` are held in place instead (zero displacement)."""
     scale = read_element_data(MESH / "pericardium_scale.dat", device=mesh.device)
     bcs = [FollowerPressure.on_surface(mesh, CAVITY[c], pressure[c]) for c in CHAMBERS]
     for surface, s in SPRINGS.items():
+        if surface in omit:
+            continue
+        if surface in fixed:
+            bcs.append(DirichletBC.on_surface(mesh, surface))
+            continue
         k = s["stiffness"] * scale[owners[surface]][:, None, None] if s["scaled"] else s["stiffness"]
         bcs.append(RobinBC(mesh.face_set(surface), stiffness=k, normal_only=s["normal_only"],
                            name=surface))
@@ -214,16 +238,21 @@ def centroid(mesh):
             torch.tensor([1.0 / 6.0], device=mesh.device, dtype=mesh.dtype))
 
 
-def unload(device, out):
-    """The stress-free nodes that the start pressures inflate onto the imaged heart."""
-    path = out / "unloaded.pt"
+def unload(device, out, with_pericardium=True, fix_veins=False):
+    """The stress-free nodes that the start pressures inflate onto the imaged heart,
+    with or without the pericardial springs, and with the veins on springs or
+    fixed (the loading must match)."""
+    path = out / ("unloaded" + ("" if with_pericardium else "_without_pericardium")
+                  + ("_fixed_veins" if fix_veins else "") + ".pt")
     if path.exists():
         return torch.load(path, map_location=device)
     mesh, tags, fibres, sheets, owners = read_heart(device)
     pressure = {c: START[c] * MMHG for c in CHAMBERS}
+    omit = () if with_pericardium else (PERICARDIUM,)
     simulation = Mechanics(mesh, passive_tissue(tags, unloading=True),
                            axes=MaterialAxes(f=fibres, s=sheets),
-                           boundary=loads_and_supports(mesh, owners, pressure),
+                           boundary=loads_and_supports(mesh, owners, pressure, omit,
+                                                       VEINS if fix_veins else ()),
                            bulk_modulus=None, quadrature_order=2, quadrature_rule=centroid(mesh),
                            chunk_size=CHUNK)
     cavities = {c: mesh.face_set(CAVITY[c]).connectivity for c in CHAMBERS}
@@ -234,13 +263,17 @@ def unload(device, out):
     return points
 
 
-def build_heart(device, points):
-    """The unloaded heart with its tissue, active stress, loads and supports."""
+def build_heart(device, points, mode="reanchor", fix_veins=False):
+    """The unloaded heart with its tissue, active stress, loads and supports, loaded
+    with the pericardium in ``mode`` (reanchor, continuous or beats-only) and the
+    veins on springs or fixed (as it was unloaded)."""
     mesh, tags, fibres, sheets, owners = read_heart(device, points)
     load = {c: START[c] * MMHG for c in CHAMBERS}      # kPa; the circulation updates it
-    boundary = loads_and_supports(mesh, owners, {c: (lambda t, c=c: load[c]) for c in CHAMBERS})
-    # After loading, the pericardial springs come to rest at the loaded shape
-    # and this pressure takes over the force they carried.
+    boundary = loads_and_supports(mesh, owners, {c: (lambda t, c=c: load[c]) for c in CHAMBERS},
+                                  fixed=VEINS if fix_veins else ())
+    # With reanchor, the pericardial springs come to rest at the loaded shape
+    # after loading and this pressure takes over the force they carried (it
+    # stays zero in the other modes).
     pericardium = boundary[len(CHAMBERS)]
     prestress = torch.zeros(len(pericardium.face_set.connectivity), device=device,
                             dtype=mesh.dtype)
@@ -262,13 +295,19 @@ def build_heart(device, points):
                                     newton_rtol=1e-4, max_newton=15, max_krylov=1000,
                                     preconditioner=amg, max_attempts=1)
 
-    # 2. Loading, then the pericardium at rest at the loaded shape.
+    # 2. Loading, then the pericardium for the beats (continuous: left as it is).
     def load_at(fraction):
         for c in CHAMBERS:
             load[c] = fraction * START[c] * MMHG
+    if mode == "beats-only":
+        coupling.problem.suspend_supports([pericardium.name])
     coupling.inflate(load_at, steps=10, log=print)
-    prestress.copy_(normal_spring_pressure(pericardium, mesh.points, coupling.displacement))
-    coupling.problem.anchor_supports(coupling.displacement, names=[pericardium.name])
+    if mode == "beats-only":
+        coupling.problem.suspend_supports([pericardium.name], suspended=False)
+    if mode == "reanchor":
+        prestress.copy_(normal_spring_pressure(pericardium, mesh.points, coupling.displacement))
+    if mode != "continuous":
+        coupling.problem.anchor_supports(coupling.displacement, names=[pericardium.name])
 
     dynamics = FirstOrderDynamicSolver(coupling.problem, **DYNAMICS,
                                        displacement=coupling.displacement, preconditioner=amg,
@@ -360,11 +399,13 @@ def contraction(cells, land_states, n_nodes, device, dtype):
 # ===================================================================== output
 class Recorder:
     """A pv.csv row per mechanics step, a printed line every 10 ms, PV loops per beat
-    and the surface every FRAME ms."""
+    and the surface every FRAME ms; also switches Land's stretch rate on at
+    ``rate_from`` ms, if given."""
 
-    def __init__(self, out, mesh, coupling, pressures, circulation, driver, t0):
+    def __init__(self, out, mesh, coupling, pressures, circulation, driver, t0, rate_from=None):
         self.out, self.mesh, self.coupling, self.t0 = out, mesh, coupling, t0
         self.pressures, self.circulation, self.driver = pressures, circulation, driver
+        self.rate_from = rate_from
         self.rows, self.next = [], {"print": 0.0, "beat": CYCLE, "frame": 0.0}
         self.nodes, self.triangles = torch.unique(boundary_faces(mesh), return_inverse=True)
         self.frames = VtkSeries(out / "vtk", "heart")
@@ -379,6 +420,8 @@ class Recorder:
                           **{f"p_{k}": vessels[k] for k in ("sat", "pat", "svn", "pvn")},
                           **{f"q_{k}": flows.get(k, 0.0) for k in ("ao", "mi", "po", "ti")},
                           "iterations": iterations, "converged": converged,
+                          # largest heart - circulation chamber volume mismatch, mL
+                          "volume_residual_ml": last.get("residual", 0.0),
                           "blood_ml": self.circulation.blood_volume(),
                           "wall_s": time.time() - self.t0})
         if t >= self.next["print"] - 1e-9:
@@ -394,6 +437,10 @@ class Recorder:
             self.next["beat"] += CYCLE
 
     def after_step(self, t, vm, calcium):
+        land = self.driver.model
+        if self.rate_from is not None and not land.velocity and t >= self.rate_from - 1e-9:
+            land.velocity = True                  # from the next contraction step on
+            print(f"t {t:.2f} ms: Land now uses the stretch rate", flush=True)
         if FRAME and t >= self.next["frame"] - 1e-9:
             u = self.coupling.displacement.reshape(-1, 3)
             self.frames.write(round(t, 6), 1000.0 * (self.mesh.points + u)[self.nodes],
@@ -433,15 +480,31 @@ def main():
     parser.add_argument("--ms", type=float, default=None, help="duration; default: the beats")
     parser.add_argument("--device", default="cuda:0" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--out", type=Path, default=Path("results"))
+    parser.add_argument("--pericardium", choices=("continuous", "reanchor", "beats-only"),
+                        default="continuous",
+                        help="the pericardial springs from loading into the beats: unchanged "
+                             "throughout (default), re-anchored at the loaded shape, or left "
+                             "out of unloading and loading")
+    parser.add_argument("--fix-veins", action="store_true",
+                        help="hold the right pulmonary veins and the superior vena cava fixed "
+                             "instead of on springs, in unloading, loading and the beats")
+    parser.add_argument("--land-rate-from", type=float, default=None, metavar="MS",
+                        help="Land ignores the fibre stretch rate before this time (ms); "
+                             "default: it uses it throughout")
     args = parser.parse_args()
+    mode, fix_veins = args.pericardium, args.fix_veins
     device, out = torch.device(args.device), args.out
     duration = args.ms if args.ms is not None else args.beats * CYCLE
     out.mkdir(parents=True, exist_ok=True)
     torch.set_float32_matmul_precision("highest")
     t0 = time.time()
+    seconds = {}                                   # wall time of each stage, for timing.json
 
     # 1-2. The unloaded heart, inflated to the start pressures.
-    mesh, tags, fibres, sheets, coupling, cavity, amg = build_heart(device, unload(device, out))
+    points = unload(device, out, mode != "beats-only", fix_veins)
+    seconds["unloading"] = time.time() - t0      # ~0 when a saved unloaded*.pt is reused
+    mesh, tags, fibres, sheets, coupling, cavity, amg = build_heart(device, points, mode, fix_veins)
+    seconds["setup_and_loading"] = time.time() - t0 - seconds["unloading"]
     start = cavity.volumes()
     print(f"{mesh.n_points} nodes, {mesh.n_cells} tetrahedra; loaded in {time.time() - t0:.0f} s "
           "to " + ", ".join(f"{c.upper()} {v:.1f}" for c, v in zip(CHAMBERS, start)) + " mL",
@@ -453,13 +516,17 @@ def main():
                                        start, np.eye(4), tol=VOLUME_TOLERANCE)
 
     # 4. Activation, cells, contraction and the beats.
+    mark = time.time()
     prepace(out, device)
+    seconds["prepacing"] = time.time() - mark     # ~0 when saved <cell model>.pt are reused
     ep, cells, land_states, has_cells = electrophysiology(mesh, tags, fibres, sheets, duration,
                                                           out, device)
     land = contraction(cells, land_states, ep.n_nodes, device, mesh.dtype)
+    land.velocity = args.land_rate_from is None
     driver = ActiveTensionDriver(land, stretch=HeldStretch(ep.n_nodes, device=device,
                                                            dtype=mesh.dtype))
-    recorder = Recorder(out, mesh, coupling, pressures, circulation, driver, t0)
+    recorder = Recorder(out, mesh, coupling, pressures, circulation, driver, t0,
+                        rate_from=args.land_rate_from)
 
     def next_solve(t):        # every MECHANICS_DT, never across a beat boundary or the end
         next_beat = (np.floor((t + 1e-9) / CYCLE) + 1) * CYCLE
@@ -471,10 +538,26 @@ def main():
         after_step=recorder.after_step, log=lambda message: print(message, flush=True))
     runner.start(torch.ones(ep.n_nodes, device=device, dtype=mesh.dtype), MECHANICS_DT)
     recorder.after_mechanics(0.0, 0, True)
+    mark = time.time()
     try:
         ep.solve(on_step=runner, record=False, verbose=False)
     finally:
         recorder.save()
+        seconds["beats"] = time.time() - mark
+        seconds["total"] = time.time() - t0
+        steps = pd.DataFrame(recorder.rows).iloc[1:]       # row 0 is the start state
+        gpu = device.type == "cuda"
+        (out / "timing.json").write_text(json.dumps({
+            "command": sys.argv, "device": torch.cuda.get_device_name(device) if gpu else "cpu",
+            "wall_seconds": seconds,
+            "mechanics": {"seconds": cavity.wall_seconds, "solves": cavity.calls,
+                          "steps": len(steps),
+                          "newton_iterations_mean": float(steps.iterations.mean()),
+                          "newton_iterations_max": int(steps.iterations.max())},
+            "peak_gpu_memory_gib": {
+                "allocated": torch.cuda.max_memory_allocated(device) / 2**30 if gpu else None,
+                "reserved": torch.cuda.max_memory_reserved(device) / 2**30 if gpu else None},
+            "simulated_ms": float(recorder.rows[-1]["t"])}, indent=2) + "\n")
     print(f"done in {(time.time() - t0) / 3600:.1f} h; results in {out}")
 
 

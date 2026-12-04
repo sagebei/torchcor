@@ -291,6 +291,7 @@ class FiniteStrainProblem:
                                 else replace(bc, face_set=bc.face_set.to(mesh.device)))
         self.pressures = [on_device(bc) for bc in pressures]
         self.robin = [on_device(bc) for bc in robin]
+        self.suspended = set()               # names of Robin supports switched off
         self.density = float(density)
         self.viscosity = float(viscosity)
 
@@ -415,14 +416,25 @@ class FiniteStrainProblem:
     def _setup_linear_terms(self) -> None:
         """Assemble the constant mass and Robin support matrices once (reference config)."""
         self.mass = self._mass_values() if self.density else None
+        self._setup_supports()
+
+    def _active_supports(self):
+        """``(block, bc)`` for each Robin support not switched off."""
+        first = 1 + len(self.pressures)
+        return [(block, bc) for block, bc in enumerate(self.robin, start=first)
+                if bc.name not in self.suspended]
+
+    def _setup_supports(self) -> None:
+        """The constant stiffness and damping of the Robin supports in use."""
         self.stiffness_support = None
         self.damping_support = None
-        if not self.robin:
+        self.support_rest_force = None
+        active = self._active_supports()
+        if not active:
             return
-        first = 1 + len(self.pressures)
         stiffness = self.assembler.new_values(self.dtype)
         damping = self.assembler.new_values(self.dtype)
-        for block, bc in enumerate(self.robin, start=first):
+        for block, bc in active:
             Ke, Ce = bc.matrices(self.X, self.face_elem)
             self.assembler.accumulate(stiffness, block, Ke)
             self.assembler.accumulate(damping, block, Ce)
@@ -434,8 +446,7 @@ class FiniteStrainProblem:
         """Constant force ``sum K_bc rest_bc``: a support acting on ``u - rest`` is
         its reference form less this."""
         self.support_rest_force = None
-        first = 1 + len(self.pressures)
-        for block, bc in enumerate(self.robin, start=first):
+        for block, bc in self._active_supports():
             if bc.rest is None:
                 continue
             rest = bc.rest.reshape(-1).to(device=self.device, dtype=self.dtype)
@@ -453,15 +464,28 @@ class FiniteStrainProblem:
         Chosen by ``name`` (all if ``None``); each then acts on ``u - displacement``,
         e.g. a pericardium at rest at end-diastole.  The tangent is unchanged.
         """
+        self._check_support_names(names)
         chosen = [bc for bc in self.robin if names is None or bc.name in names]
-        missing = set(names or ()) - {bc.name for bc in self.robin}
-        if missing:
-            raise KeyError(f"no support named {sorted(missing)}; this problem has "
-                           f"{[bc.name for bc in self.robin]}")
         rest = displacement.detach().reshape(-1).to(device=self.device, dtype=self.dtype).clone()
         for bc in chosen:
             bc.rest = rest
         self._setup_support_rest()
+
+    def suspend_supports(self, names, suspended: bool = True) -> None:
+        """Switch the Robin supports chosen by ``name`` off, or back on with
+        ``suspended=False``, e.g. a pericardium left out while the heart is loaded
+        and then put at rest at the loaded shape (:meth:`anchor_supports`).
+        """
+        self._check_support_names(names)
+        self.suspended = (self.suspended | set(names) if suspended
+                          else self.suspended - set(names))
+        self._setup_supports()
+
+    def _check_support_names(self, names) -> None:
+        missing = set(names or ()) - {bc.name for bc in self.robin}
+        if missing:
+            raise KeyError(f"no support named {sorted(missing)}; this problem has "
+                           f"{[bc.name for bc in self.robin]}")
 
     def _mass_values(self) -> torch.Tensor:
         """Consistent mass matrix in the assembler's value layout, on its own

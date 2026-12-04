@@ -3,8 +3,8 @@
 </p>
 
 <p align="center">
-  <strong>TorchCor 2.0 · GPU-Accelerated Cardiac Simulations in PyTorch</strong><br />
-  Electrophysiology · Twelve-Lead ECG · Nonlinear Mechanics · Electromechanics
+  <strong>GPU-Accelerated Finite Element Cardiac Simulations in PyTorch</strong><br />
+  Electrophysiology · Twelve-Lead ECG · ElectroMechanics · Hemodynamtics
 </p>
 
 <p align="center">
@@ -19,8 +19,7 @@
 
 **TorchCor 2.0 is a PyTorch finite element framework for cardiac simulation on GPUs.** Simulate electrical propagation, compute twelve-lead ECGs, study passive and active tissue deformation, and couple excitation to pumping through a closed circulation.
 
-TorchCor 1.0 focused on monodomain electrophysiology. **TorchCor 2.0 adds nonlinear mechanics and electromechanical coupling, alongside ECG computation and reaction–eikonal excitation.** Use the electrical and mechanical models independently or combine them in Python — or run them visually through our cross-platform desktop app, **[TorchCor Lightning](https://torchcor.org/)**.
-
+TorchCor 1.0 focused on monodomain electrophysiology. **TorchCor 2.0 adds nonlinear mechanics and electromechanical coupling, alongside ECG computation and reaction–eikonal excitation.** Use the electrical and mechanical models independently or combine them in Python.
 > **⚡ New — [TorchCor Lightning](https://torchcor.org/) Desktop App (Windows · Ubuntu / Linux · macOS)**
 >
 > Set up, launch, monitor, and interactively explore GPU-accelerated cardiac simulations without command-line boilerplate — locally or over SSH to remote GPU servers. Download it free at **[torchcor.org](https://torchcor.org/)**.
