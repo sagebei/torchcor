@@ -4,7 +4,7 @@
 
 <p align="center">
   <strong>GPU-Accelerated Finite Element Cardiac Simulations in PyTorch</strong><br />
-  Electrophysiology · Twelve-Lead ECG · ElectroMechanics · Hemodynamtics
+  Electrophysiology · Twelve-Lead ECG · ElectroMechanics · Hemodynamics
 </p>
 
 <p align="center">
