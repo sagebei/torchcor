@@ -60,13 +60,13 @@ class Stimuli:
 
 
     def apply(self, t):
+        """Summed stimulus at time t.  Pulse k = 0, ..., count - 1 of an entry is on for
+        start + k * period <= t < start + k * period + duration."""
         applied_stimulus = []
         for stim in self.stimulus_list:
-            p_t = t % stim.period
-            t_t = t / stim.period
-            if t_t <= stim.count:
-                if p_t >= stim.start and p_t <= stim.start + stim.duration:
-                    applied_stimulus.append(stim.stimulus)
+            since = t - stim.start
+            if 0 <= since // stim.period < stim.count and since % stim.period < stim.duration:
+                applied_stimulus.append(stim.stimulus)
         
         if len(applied_stimulus) > 0:
             return torch.stack(applied_stimulus).sum(dim=0)

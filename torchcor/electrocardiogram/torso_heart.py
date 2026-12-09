@@ -76,7 +76,7 @@ class TorsoHeartMesh:
     def load_stimulus_region(self, vtx_filepath):
         with Path(vtx_filepath).open("r") as f:
             region_size = int(f.readline().strip())
-        region = np.loadtxt(vtx_filepath, dtype=int, skiprows=2)
+        region = np.loadtxt(vtx_filepath, dtype=int, skiprows=2, ndmin=1)
 
         if len(region) != region_size:
             raise Exception(f"Error loading {vtx_filepath}")

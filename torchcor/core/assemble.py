@@ -7,8 +7,8 @@ def scatter_global(connectivity, Ke_batch, Me_batch, n_vertices):
     cols = connectivity.unsqueeze(1).expand(-1, n, -1).reshape(-1)
     indices = torch.stack([rows, cols])
     size = (n_vertices, n_vertices)
-    K = torch.sparse_coo_tensor(indices, Ke_batch.reshape(-1), size).coalesce()
-    M = torch.sparse_coo_tensor(indices, Me_batch.reshape(-1), size).coalesce()
+    K = torch.sparse_coo_tensor(indices, Ke_batch.reshape(-1), size, check_invariants=False).coalesce()
+    M = torch.sparse_coo_tensor(indices, Me_batch.reshape(-1), size, check_invariants=False).coalesce()
     return K, M
 
 

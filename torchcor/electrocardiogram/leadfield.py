@@ -453,7 +453,7 @@ class LeadField:
 
         A_coo = torch.sparse_coo_tensor(
             new_idx, new_val, K_coo.size(),
-            device=K_coo.device, dtype=K_coo.dtype,
+            device=K_coo.device, dtype=K_coo.dtype, check_invariants=False,
         ).coalesce()
         return A_coo
 

@@ -1,7 +1,6 @@
 import torch
 
 
-@torch.jit.script
 class Preconditioner:
     def __init__(self):
         self.PC = torch.tensor([1.0])

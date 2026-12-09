@@ -1,7 +1,5 @@
 import torch
-import torchcor as tc
 
-@torch.jit.script
 class AlievPanfilov:
     """
     Aliev-Panfilov two-variable model:
@@ -22,7 +20,7 @@ class AlievPanfilov:
     def __init__(
         self,
         dt: float,
-        device: torch.device=tc.get_device(), 
+        device: torch.device=torch.device("cpu"),
         dtype: torch.dtype=torch.float64
     ):
         self.name = "AlievPanfilov"
@@ -47,12 +45,11 @@ class AlievPanfilov:
         # State variable, one value per node after initialize()
         self.Vrec = torch.tensor(0.0, device=device, dtype=dtype)  # recovery variable
 
-        if not torch.jit.is_scripting():
-            self.differentiate = torch.compile(
-                self.differentiate,
-                fullgraph=True,
-                options={"triton.cudagraphs": False},
-            )
+        self.differentiate = torch.compile(
+            self.differentiate,
+            fullgraph=True,
+            options={"triton.cudagraphs": False},
+        )
         # the initial membrane voltage and state variables, in the units the model
         # integrates them in: initialize() starts every cell from these values
         self.state_values = {"V": self.vm_rest, "Vrec": 0.0}

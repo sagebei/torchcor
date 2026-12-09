@@ -2,7 +2,6 @@ import torch
 from torchcor.core.preconditioner import Preconditioner
 
 
-@torch.jit.script
 class ConjugateGradient:
     def __init__(self, preconditioner: Preconditioner, A: torch.Tensor, dtype: torch.dtype = torch.float64) -> None:
         self.preconditioner = preconditioner

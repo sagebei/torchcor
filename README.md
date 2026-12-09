@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/logo.png" alt="TorchCor logo" width="155" />
+  <img src="docs/logo_name.png" alt="TorchCor logo" width="166" />
 </p>
 
 <p align="center">
@@ -17,7 +17,7 @@
 
 ---
 
-**TorchCor 2.0 is a PyTorch finite element framework for cardiac simulation on GPUs.** Simulate electrical propagation, compute twelve-lead ECGs, study passive and active tissue deformation, and couple excitation to pumping through a closed circulation.
+**TorchCor 2.0 is a GPU-native finite element simulation enviroment for cardiac multiphysics, built on PyTorch.** Simulate electrical propagation, compute twelve-lead ECGs, study passive and active tissue deformation, and couple excitation to pumping through a closed circulation.
 
 TorchCor 1.0 focused on monodomain electrophysiology. **TorchCor 2.0 adds nonlinear mechanics and electromechanical coupling, alongside ECG computation and reaction–eikonal excitation.** Use the electrical and mechanical models independently or combine them in Python.
 > **⚡ New — [TorchCor Lightning](https://torchcor.org/) Desktop App (Windows · Ubuntu / Linux · macOS)**
@@ -36,7 +36,7 @@ TorchCor 1.0 focused on monodomain electrophysiology. **TorchCor 2.0 adds nonlin
     </td>
     <td width="50%" valign="top">
       <strong>🚀 GPU-Native PyTorch Engine</strong><br />
-      Built directly on PyTorch tensor &amp; sparse operations with TorchScript ionic solvers — delivering high GPU throughput while staying readable, hackable, and ready for scientific ML pipelines.
+      Built directly on PyTorch tensor &amp; sparse operations with compiled (torch.compile) ionic solvers — delivering high GPU throughput while staying readable, hackable, and ready for scientific ML pipelines.
     </td>
   </tr>
   <tr>
@@ -120,13 +120,25 @@ Package dependencies are listed in [`pyproject.toml`](pyproject.toml).
 
 Choose a starting point in the repository or follow the step-by-step tutorials in the [documentation](https://torchcor.readthedocs.io/en/latest/).
 
+<a id="demo-data"></a>
+
+### 📂 Demo data
+
+All input files the demos read (meshes, fibre directions, pacing sites, the heart–torso model and the mechanics benchmark geometries) come in a single archive, [**torchcor_data.zip**](https://github.com/sagebei/torchcor_lightning/releases/download/data-v1.0/torchcor_data.zip) (about 430 MB, 1.4 GB unpacked). Unzip it in your home directory, where the demos look for it:
+
+```bash
+cd ~
+curl -LO https://github.com/sagebei/torchcor_lightning/releases/download/data-v1.0/torchcor_data.zip
+unzip torchcor_data.zip      # creates ~/torchcor_data/input/{ep,ecg,em,mechanics}
+```
+
 <a id="electrophysiology"></a>
 
 ### ⚡ Electrophysiology
 
 Simulate **500 ms of ventricular excitation** combining a ten Tusscher–Panfilov ionic model with regional conductivities and five pacing sites to compute transmembrane voltage histories (`Vm.pt`) and activation maps (`ATs.pt`).
 
-- **Inputs:** Download the [example ventricular mesh](https://drive.google.com/drive/folders/1_lWTNaTni4GElSSS8tdc8YmbwOZ4PcaK?usp=drive_link) (`.pts`, `.elem`, `.lon`, and pacing `.vtx` files).
+- **Inputs:** The biventricular mesh (`.pts`, `.elem`, `.lon`) and its five pacing sites (`.vtx`), in `~/torchcor_data/input/ep/ventricle` from the [demo data](#demo-data).
 - **Run & learn:** See [`demo/ep/monodomain_ventricle.py`](demo/ep/monodomain_ventricle.py), the [monodomain tutorial](docs/tutorials/monodomain.rst), or [reaction–eikonal excitation](docs/tutorials/reaction_eikonal.rst).
 
 <a id="twelve-lead-ecg"></a>
@@ -135,20 +147,20 @@ Simulate **500 ms of ventricular excitation** combining a ten Tusscher–Panfilo
 
 Compute the standard twelve leads from voltage histories on a **matched heart–torso model**. Reciprocal lead fields are precomputed once for a fixed geometry and electrode arrangement, then reused across time points.
 
-- **Inputs:** Uses the public KCL whole-torso model 3 ([Zenodo](https://doi.org/10.5281/zenodo.7253863), CC-BY-4.0), downloaded and prepared via [`demo/ecg/demo_download.py`](demo/ecg/demo_download.py).
+- **Inputs:** The public KCL whole-torso model 3 ([Zenodo](https://doi.org/10.5281/zenodo.7253863), CC-BY-4.0), prepared for the demo in `~/torchcor_data/input/ecg` from the [demo data](#demo-data).
 - **Run & learn:** Run [`demo/ecg/demo_ecg.py`](demo/ecg/demo_ecg.py) to export all twelve leads (`demo_ecg.png` and `ecg.npz`), or see the [ECG tutorial](docs/tutorials/electrocardiogram.rst).
 
 <a id="mechanics"></a>
 
 ### 🧱 Mechanics
 
-Simulate passive and active finite-strain deformation (geometry in **mm**, stress in **kPa**) on structured or anatomical meshes, with **no external dataset download** required to get started.
+Simulate passive and active finite-strain deformation (geometry in **mm**, stress in **kPa**) on structured or anatomical meshes. The Land examples build their own meshes, so they run **without any download**; the Aróstica benchmarks read their ellipsoid and biventricle geometries from the [demo data](#demo-data).
 
 - **Run & learn:** Follow the self-contained examples in the [mechanics guide](torchcor/mechanics/README.md) or run the [Land](demo/mechanics/land) and [Aróstica](demo/mechanics/arostica) benchmarks, exporting meshes and displacement fields to `.vtu` for ParaView.
 
 <a id="electromechanics"></a>
 
-## 💓 Electromechanics
+### 💓 Electromechanics
 
 TorchCor couples calcium-dependent contraction to finite-strain mechanics and closed-loop circulation. Fibre stretch and stretch rate feed back into active force generation, while chamber pressures and volumes connect tissue deformation to blood transport.
 
@@ -171,7 +183,7 @@ An anatomical coupled problem requires myocardial geometry, fibre directions, ca
 
 ## 🧪 Examples & Verification
 
-Run these scripts from the root of a **source checkout**. Anatomical EP, ECG and electromechanics examples require external meshes and configured paths; the Land mechanics examples generate their geometries.
+Run these scripts from the root of a **source checkout**. The anatomical EP, ECG, electromechanics and Aróstica examples read their inputs from the [demo data](#demo-data) in `~/torchcor_data`; the Land mechanics examples generate their geometries.
 
 | Task | Starting point |
 | :--- | :--- |

@@ -199,17 +199,18 @@ def build_ops(nodes, elems, velocity_map, fibres, sheets, device, dtype):
     """Pre-compute every local-update operator of the mesh, once.
 
     Returns (edge, face): `edge` drives the 1-D edge/segment updates (triangles,
-    tet face-edges, lines), `face` the 2-D tet interior updates.  Each is a pair
-    (idx, coef) of stacked per-update index and constant tensors, or None.
+    tet face-edges, lines), `face` the 2-D tet interior updates.  Each is a list
+    of pairs (idx, coef) of stacked per-update index and constant tensors, one
+    pair per update pattern (e.g. one of the 12 edge updates of a tet).  They are
+    not concatenated: the build never holds two copies, and a sweep's
+    temporaries are the size of one pattern.
     """
-    edge_idx, edge_coef, face_idx, face_coef = [], [], [], []
+    edge, face = [], []
     part = lambda field, idx: None if field is None else field[idx]
 
     def add_edges(conn, metric, pattern):
         for t, p, q in pattern:
-            idx, coef = _edge_terms(nodes, conn[:, t], conn[:, p], conn[:, q], metric)
-            edge_idx.append(idx)
-            edge_coef.append(coef)
+            edge.append(_edge_terms(nodes, conn[:, t], conn[:, p], conn[:, q], metric))
 
     if elems.Tr.data is not None:
         cv_l, cv_t, cv_n = region_velocities(elems.Tr.region, velocity_map, device, dtype)
@@ -224,9 +225,7 @@ def build_ops(nodes, elems, velocity_map, fibres, sheets, device, dtype):
                               cv_l, cv_t, cv_n, device, dtype)
         add_edges(tet, metric, _TET_EDGES)
         for t, s0, s1, s2 in _TET_FACES:
-            idx, coef = _face_terms(nodes, tet[:, t], tet[:, s0], tet[:, s1], tet[:, s2], metric)
-            face_idx.append(idx)
-            face_coef.append(coef)
+            face.append(_face_terms(nodes, tet[:, t], tet[:, s0], tet[:, s1], tet[:, s2], metric))
 
     if elems.Ln.data is not None:
         cv_l, _, _ = region_velocities(elems.Ln.region, velocity_map, device, dtype)
@@ -235,11 +234,8 @@ def build_ops(nodes, elems, velocity_map, fibres, sheets, device, dtype):
                               device, dtype)
         add_edges(elems.Ln.data, metric, [(0, 1, 1), (1, 0, 0)])
 
-    if not edge_idx and not face_idx:
+    if not edge and not face:
         raise Exception("No elements found to build the eikonal operator.")
-
-    edge = (torch.cat(edge_idx, dim=1), torch.cat(edge_coef, dim=1)) if edge_idx else None
-    face = (torch.cat(face_idx, dim=1), torch.cat(face_coef, dim=1)) if face_idx else None
     return edge, face
 
 
@@ -332,10 +328,10 @@ def fim_eikonal(edge, face, seed_time, tol=1e-3, max_iter=100000, verbose=True):
     converged = False
     for n_iter in range(1, max_iter + 1):
         out = T.clone()
-        if edge is not None:
-            _relax_edges(out, T, edge)
-        if face is not None:
-            _relax_faces(out, T, face)
+        for op in edge:
+            _relax_edges(out, T, op)
+        for op in face:
+            _relax_faces(out, T, op)
         out = torch.minimum(out, seed_time)                  # keep seeds pinned
         change = (T - out).abs().max().item()
         T = out

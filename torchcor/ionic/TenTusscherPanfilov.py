@@ -2,9 +2,9 @@ import torch
 import torchcor as tc
 from math import exp, sqrt
 from typing import Optional, List
+from torchcor.ionic.cell_type import check_cell_type
 
 
-@torch.jit.script
 class TenTusscherPanfilov:
     def __init__(self, 
                  dt: float, 
@@ -20,7 +20,7 @@ class TenTusscherPanfilov:
         self.device = device
         self.dtype = dtype
 
-        self.cell_type = "EPI" if cell_type is None else cell_type
+        self.cell_type = check_cell_type(cell_type)
         # Constants
         self.CaSR_init = 1.3
         self.CaSS_init = 0.00007
@@ -192,12 +192,11 @@ class TenTusscherPanfilov:
 
         self.V_row = None
 
-        if not torch.jit.is_scripting():
-            self.differentiate = torch.compile(
-                self.differentiate,
-                fullgraph=True,
-                options={"triton.cudagraphs": False},
-            )
+        self.differentiate = torch.compile(
+            self.differentiate,
+            fullgraph=True,
+            options={"triton.cudagraphs": False},
+        )
         # initial membrane voltage and state variables as stored between steps (Cai in uM;
         # differentiate() integrates it in mM): initialize() starts every cell from these values
         self.state_values = {"V": self.V_init, "CaSR": self.CaSR_init, "CaSS": self.CaSS_init,

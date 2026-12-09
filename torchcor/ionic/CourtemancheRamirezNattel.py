@@ -3,7 +3,6 @@ import torchcor as tc
 from math import log, exp, expm1
 from typing import Optional, List
 
-@torch.jit.script
 class CourtemancheRamirezNattel:
     def __init__(self, 
                  dt: float, 
@@ -207,12 +206,11 @@ class CourtemancheRamirezNattel:
         self.f_Ca_rush_larsen_B = exp(((-self.dt)/self.tau_f_Ca))
         self.u_rush_larsen_B = exp(((-self.dt)/self.tau_u))
 
-        if not torch.jit.is_scripting():
-            self.differentiate = torch.compile(
-                self.differentiate,
-                fullgraph=True,
-                options={"triton.cudagraphs": False},
-            )
+        self.differentiate = torch.compile(
+            self.differentiate,
+            fullgraph=True,
+            options={"triton.cudagraphs": False},
+        )
         # the initial membrane voltage and state variables, in the units the model
         # integrates them in: initialize() starts every cell from these values
         self.state_values = {"V": self.V_init, "Ca_rel": self.Ca_rel_init, "Ca_up": self.Ca_up_init,

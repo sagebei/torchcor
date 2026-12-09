@@ -19,6 +19,6 @@ def apply_dirichlet_boundary_conditions(A, dirichlet_boundary_nodes):
     final_indices = torch.cat([new_indices, identity_indices], dim=1)
     final_values = torch.cat([new_values, identity_values])
 
-    return torch.sparse_coo_tensor(final_indices, final_values, A.shape)
+    return torch.sparse_coo_tensor(final_indices, final_values, A.shape, check_invariants=False)
 
 

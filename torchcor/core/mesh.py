@@ -155,7 +155,7 @@ class MeshReader:
         return vectors
 
     def read_fibres(self):
-        data = np.loadtxt(self.fibre_file, dtype=np.float32, skiprows=1)
+        data = np.loadtxt(self.fibre_file, dtype=np.float64, skiprows=1)
         if data.ndim == 1:
             data = data.reshape(1, -1)
         self.fibres = self._unit(data[:, :3])

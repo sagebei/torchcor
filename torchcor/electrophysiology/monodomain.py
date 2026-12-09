@@ -78,16 +78,47 @@ class Monodomain:
         self.stimuli = Stimuli(self.n_nodes, self.device, self.dtype)
         self.conductivity = Conductivity(self.regions, dtype=self.dtype)
         
-        uncovered_regions = self.unique_regions.copy()
-        for im in self.ionic_models:
-            if len(uncovered_regions) == 0:
-                self.ionic_models
+        self._assign_ionic_models()
 
+    def _assign_ionic_models(self):
+        """Give every mesh node to at most one ionic model, as its ``node_indices``.
+
+        A model takes the nodes of the elements whose tags are in its ``region_ids``.
+        Each tag may be listed by one model only; one model may leave
+        ``region_ids=None`` and takes every tag no other model lists.  A node on
+        the boundary between two models' tags belongs to the later model in
+        ``ionic_models``.
+        """
+        models, tags = self.ionic_models, set(self.unique_regions)
+        defaults = [i for i, im in enumerate(models) if im.region_ids is None]
+        if len(defaults) > 1:
+            raise ValueError(f"ionic models {defaults} all have region_ids=None; at most one may")
+        listed = {}                                  # tag -> index of the model listing it
+        for i, im in enumerate(models):
             if im.region_ids is None:
-                im.region_ids = uncovered_regions.copy()
-            uncovered_regions = [id for id in uncovered_regions if id not in set(im.region_ids)]
-            
-            im.node_indices = region_node_idx(self.elems, im.region_ids)
+                continue
+            for tag in map(int, im.region_ids):
+                if tag not in tags:
+                    raise ValueError(f"ionic model {i} lists tag {tag}, which is not in the mesh")
+                if tag in listed and listed[tag] != i:
+                    raise ValueError(f"tag {tag} is listed by ionic models {listed[tag]} and {i}")
+                listed[tag] = i
+        unlisted = sorted(tags - listed.keys())
+        if defaults:                                 # the region_ids=None model takes them
+            models[defaults[0]].region_ids, unlisted = unlisted, []
+
+        owner = torch.full((self.n_nodes,), -1, dtype=torch.long, device=self.device)
+        for i, im in enumerate(models):              # a later model overwrites shared nodes
+            owner[region_node_idx(self.elems, im.region_ids)] = i
+        for i, im in enumerate(models):
+            im.node_indices = torch.nonzero(owner == i).flatten()
+            if len(im.node_indices) == 0:
+                raise ValueError(f"ionic model {i} has no nodes: its tags {im.region_ids} are "
+                                 f"empty or lie entirely on boundaries with later models")
+        n_free = int((owner < 0).sum())
+        if n_free:
+            warnings.warn(f"{n_free} mesh nodes (tags {unlisted}) have no ionic model: they "
+                          f"carry no ionic current and start at 0 mV")
     
     def add_stimulus(self, vtx_filepath, start, duration, intensity, period=None, count=1):
         if period is None:
@@ -123,7 +154,7 @@ class Monodomain:
             self.M = torch.sparse_coo_tensor(
                 torch.stack([idx, idx]), rowsum,
                 (self.n_nodes, self.n_nodes),
-                device=self.device, dtype=self.dtype,
+                device=self.device, dtype=self.dtype, check_invariants=False,
             ).coalesce()
 
         A = self.M * self.Cm + self.K * self.dt * self.theta
@@ -148,7 +179,7 @@ class Monodomain:
             start_time = time.time()
 
         ### ionic ###
-        b = u.clone()
+        b = u * self.Cm
         for im in self.ionic_models:
             idx = im.node_indices
             du = im.differentiate(u[idx]) / 100
@@ -162,7 +193,7 @@ class Monodomain:
             start_time = time.time()
 
         ### electric ###
-        Istim = self.stimuli.apply(t) / 100
+        Istim = self.stimuli.apply(t - 0.5 * self.dt) / 100      # the step ending at t, at its midpoint
         b += self.dt * Istim
 
         b = self.M @ b

@@ -27,7 +27,12 @@ Available models
      - Human **atrial** myocyte model.
    * - ``TenTusscherPanfilov``
      - Human **ventricular** myocyte model
-       (``cell_type`` = ``ENDO`` / ``MID`` / ``EPI``).
+       (``cell_type`` = ``ENDO`` / ``EPI`` / ``MCELL``).
+
+The ventricular models ``TenTusscherPanfilov``, ``OHaraRudy``, ``ToRORd``,
+``ToRORdDynCl`` and ``TWorld`` take ``cell_type`` as exactly one of ``"ENDO"``,
+``"EPI"`` or ``"MCELL"`` (the mid-myocardial cell); any other value raises
+``ValueError``.
 
 Example
 -------
@@ -58,9 +63,7 @@ subclasses. No additional constructor flag or manual wrapper is needed:
 
 Compilation happens on the first update, after ``initialize`` has
 allocated the states and tables on the final device. No warmup steps are performed
-by the constructor. The equations, tables, dtype and timestep are unchanged.
-The guarded wrapper is skipped during TorchScript compilation, preserving the
-scripted path for classes registered with ``@torch.jit.script``. NumPy reference
+by the constructor. The equations, tables, dtype and timestep are unchanged. NumPy reference
 implementations under ``ionic/cellml`` are not GPU tensor updates and are unchanged.
 
 For an eager reference run, restore the original bound method on that instance
@@ -84,8 +87,3 @@ This disables multiply-add contraction while retaining GPU kernel fusion; the
 library does not change process-wide compiler settings. Full-trajectory numerical
 validation is still necessary for the cell types and parameters used in a study.
 Do not also wrap ``differentiate`` manually.
-
-.. note::
-   Several cell models are registered with ``@torch.jit.script`` and are not
-   introspected by autodoc -- the table above is the reference. The constructor
-   wrapper separately enables ``torch.compile`` for Python callers.

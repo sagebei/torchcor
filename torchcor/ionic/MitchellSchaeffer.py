@@ -4,7 +4,6 @@ from math import exp, log, sqrt
 from typing import Optional, List
 
 
-@torch.jit.script
 class MitchellSchaeffer:
     def __init__(self, 
                  dt: float, 
@@ -36,12 +35,11 @@ class MitchellSchaeffer:
         # 1 state variable
         self.h = torch.tensor([self.h_init])
 
-        if not torch.jit.is_scripting():
-            self.differentiate = torch.compile(
-                self.differentiate,
-                fullgraph=True,
-                options={"triton.cudagraphs": False},
-            )
+        self.differentiate = torch.compile(
+            self.differentiate,
+            fullgraph=True,
+            options={"triton.cudagraphs": False},
+        )
         # the initial membrane voltage and state variables, in the units the model
         # integrates them in: initialize() starts every cell from these values
         self.state_values = {"V": self.V_init, "h": self.h_init}

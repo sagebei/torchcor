@@ -334,7 +334,8 @@ def _tentative(aggregate: torch.Tensor, n_aggregates: int, B: torch.Tensor,
     rows = dof[:, :, None].expand(-1, -1, k)
     cols = (agg * k)[:, :, None] + torch.arange(k, device=device)
     P = torch.sparse_coo_tensor(torch.stack([rows.reshape(-1), cols.reshape(-1)]),
-                                values.reshape(-1), (n_nodes * block, n_aggregates * k))
+                                values.reshape(-1), (n_nodes * block, n_aggregates * k),
+                                check_invariants=False)
     return P.coalesce().to_sparse_csr(), R.reshape(n_aggregates * k, k)
 
 
@@ -353,14 +354,14 @@ def _matmul(A: torch.Tensor, B: torch.Tensor, budget: int = 40_000_000) -> torch
     for r0, r1 in zip(bounds[:-1], bounds[1:]):
         e0, e1 = int(crow[r0]), int(crow[r1])
         block = torch.sparse_csr_tensor(crow[r0:r1 + 1] - e0, col[e0:e1], val[e0:e1],
-                                        size=(r1 - r0, A.shape[1]))
+                                        size=(r1 - r0, A.shape[1]), check_invariants=False)
         C = block @ B
         crows.append(C.crow_indices()[:-1] + offset)
         cols.append(C.col_indices()); vals.append(C.values())
         offset += C.values().numel()
     crows.append(torch.tensor([offset], device=A.device, dtype=crows[0].dtype))
     return torch.sparse_csr_tensor(torch.cat(crows), torch.cat(cols), torch.cat(vals),
-                                   size=(A.shape[0], B.shape[1]))
+                                   size=(A.shape[0], B.shape[1]), check_invariants=False)
 
 
 def _block_left(D_inv: torch.Tensor, M: torch.Tensor, block: int) -> torch.Tensor:
@@ -370,7 +371,7 @@ def _block_left(D_inv: torch.Tensor, M: torch.Tensor, block: int) -> torch.Tenso
     cols = (torch.arange(n, device=M.device).view(-1, block)
             .repeat_interleave(block, dim=0).reshape(-1))
     D = torch.sparse_coo_tensor(torch.stack([rows, cols]), D_inv.reshape(-1),
-                                (n, n)).coalesce().to_sparse_csr()
+                                (n, n), check_invariants=False).coalesce().to_sparse_csr()
     return _matmul(D, M)
 
 

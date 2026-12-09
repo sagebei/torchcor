@@ -2,9 +2,9 @@ import torch
 import torchcor as tc
 from math import exp, log, sqrt, expm1
 from typing import Optional, List
+from torchcor.ionic.cell_type import check_cell_type
 
 
-@torch.jit.script
 class OHaraRudy:
     def __init__(self, 
                  dt: float, 
@@ -22,7 +22,7 @@ class OHaraRudy:
         self.device = device
         self.dtype = dtype
 
-        self.cell_type = "ENDO" if cell_type is None else cell_type
+        self.cell_type = check_cell_type(cell_type)
 
         # Constants
         self.L = 0.01
@@ -359,12 +359,11 @@ class OHaraRudy:
         self.xs1 = torch.tensor([self.xs1_init], dtype=self.dtype)
         self.xs2 = torch.tensor([self.xs2_init], dtype=self.dtype)
 
-        if not torch.jit.is_scripting():
-            self.differentiate = torch.compile(
-                self.differentiate,
-                fullgraph=True,
-                options={"triton.cudagraphs": False},
-            )
+        self.differentiate = torch.compile(
+            self.differentiate,
+            fullgraph=True,
+            options={"triton.cudagraphs": False},
+        )
         # initial membrane voltage and state variables as stored between steps (Cai in uM;
         # differentiate() integrates it in mM): initialize() starts every cell from these values
         self.state_values = {"V": self.V_init, "CaMKt": self.CaMKt_init, "Cai": self.Cai_init * 1e3,

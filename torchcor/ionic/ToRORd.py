@@ -13,9 +13,9 @@ import torch
 import torchcor as tc
 from math import exp, log, sqrt, expm1
 from typing import Optional, List
+from torchcor.ionic.cell_type import check_cell_type
 
 
-@torch.jit.script
 class ToRORd:
     def __init__(self, 
                  dt: float, 
@@ -31,7 +31,7 @@ class ToRORd:
         self.device = device
         self.dtype = dtype
 
-        self.cell_type = "ENDO" if cell_type is None else cell_type
+        self.cell_type = check_cell_type(cell_type)
 
         # Constants
         self.L = 0.01
@@ -363,12 +363,11 @@ class ToRORd:
         self.xs1 = torch.tensor([self.xs1_init])
         self.xs2 = torch.tensor([self.xs2_init])
         
-        if not torch.jit.is_scripting():
-            self.differentiate = torch.compile(
-                self.differentiate,
-                fullgraph=True,
-                options={"triton.cudagraphs": False},
-            )
+        self.differentiate = torch.compile(
+            self.differentiate,
+            fullgraph=True,
+            options={"triton.cudagraphs": False},
+        )
         # initial membrane voltage and state variables as stored between steps (Cai in uM;
         # differentiate() integrates it in mM): initialize() starts every cell from these values
         self.state_values = {"V": self.V_init, "C1": self.C1_init, "C2": self.C2_init,

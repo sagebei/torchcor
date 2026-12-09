@@ -14,9 +14,9 @@ import torchcor as tc
 import math
 from math import exp, expm1, log, sqrt
 from typing import Optional, List
+from torchcor.ionic.cell_type import check_cell_type
 
 
-@torch.jit.script
 class ToRORdDynCl:
     def __init__(self, 
                  dt: float, 
@@ -32,54 +32,54 @@ class ToRORdDynCl:
         self.device = device
         self.dtype = dtype
 
-        self.cell_type = "ENDO" if cell_type is None else cell_type
+        self.cell_type = check_cell_type(cell_type)
 
         # Constants
-        self.C1_init = (9.984733e-01 if cell_type == "EPI" else (9.983451e-01 if cell_type == "M" else 9.982511e-01))
-        self.C2_init = (7.393045e-04 if cell_type == "EPI" else (7.086460e-04 if cell_type == "M" else 7.936020e-04))
-        self.C3_init = (6.029079e-04 if cell_type == "EPI" else (5.910047e-04 if cell_type == "M" else 6.532143e-04))
-        self.CaMKt_init = (1.273541e-02 if cell_type == "EPI" else (2.018820e-02 if cell_type == "M" else 1.095026e-02))
-        self.Cai_mM_init = (6.621816e-05 if cell_type == "EPI" else (8.297576e-05 if cell_type == "M" else 7.453481e-05))
-        self.I_init = (5.678255e-06 if cell_type == "EPI" else (1.064230e-05 if cell_type == "M" else 9.804083e-06))
-        self.Jrel_np_init = (6.778827e-25 if cell_type == "EPI" else (-1.300486e-21 if cell_type == "M" else 1.808248e-22))
-        self.Jrel_p_init = (-1.581941e-23 if cell_type == "EPI" else (-7.610714e-20 if cell_type == "M" else 4.358608e-21))
-        self.Ki_init = (1.523639e+02 if cell_type == "EPI" else (1.567131e+02 if cell_type == "M" else 1.477115e+02))
-        self.Nai_init = (1.340062e+01 if cell_type == "EPI" else (1.594867e+01 if cell_type == "M" else 1.239736e+01))
-        self.O_init = (1.787783e-04 if cell_type == "EPI" else (3.445733e-04 if cell_type == "M" else 2.922449e-04))
-        self.V_init = (-9.074563e+01 if cell_type == "EPI" else (-9.133918e+01 if cell_type == "M" else -8.974808e+01))
-        self.aa_init = (8.320408e-04 if cell_type == "EPI" else (7.994042e-04 if cell_type == "M" else 8.899259e-04))
-        self.ap_init = (4.239121e-04 if cell_type == "EPI" else (4.072777e-04 if cell_type == "M" else 4.534165e-04))
-        self.cajsr_init = (1.805047e+00 if cell_type == "EPI" else (2.016415e+00 if cell_type == "M" else 1.525693e+00))
-        self.cansr_init = (1.806794e+00 if cell_type == "EPI" else (2.012225e+00 if cell_type == "M" else 1.528001e+00))
-        self.cass_init = (5.749921e-05 if cell_type == "EPI" else (6.642187e-05 if cell_type == "M" else 6.497341e-05))
-        self.cli_init = (3.431721e+01 if cell_type == "EPI" else (4.891277e+01 if cell_type == "M" else 2.920698e+01))
-        self.clss_init = (3.431719e+01 if cell_type == "EPI" else (4.891274e+01 if cell_type == "M" else 2.920696e+01))
-        self.d_init = (-2.486527e-36 if cell_type == "EPI" else (-8.334604e-30 if cell_type == "M" else 1.588841e-31))
+        self.C1_init = (9.984733e-01 if cell_type == "EPI" else (9.983451e-01 if cell_type == "MCELL" else 9.982511e-01))
+        self.C2_init = (7.393045e-04 if cell_type == "EPI" else (7.086460e-04 if cell_type == "MCELL" else 7.936020e-04))
+        self.C3_init = (6.029079e-04 if cell_type == "EPI" else (5.910047e-04 if cell_type == "MCELL" else 6.532143e-04))
+        self.CaMKt_init = (1.273541e-02 if cell_type == "EPI" else (2.018820e-02 if cell_type == "MCELL" else 1.095026e-02))
+        self.Cai_mM_init = (6.621816e-05 if cell_type == "EPI" else (8.297576e-05 if cell_type == "MCELL" else 7.453481e-05))
+        self.I_init = (5.678255e-06 if cell_type == "EPI" else (1.064230e-05 if cell_type == "MCELL" else 9.804083e-06))
+        self.Jrel_np_init = (6.778827e-25 if cell_type == "EPI" else (-1.300486e-21 if cell_type == "MCELL" else 1.808248e-22))
+        self.Jrel_p_init = (-1.581941e-23 if cell_type == "EPI" else (-7.610714e-20 if cell_type == "MCELL" else 4.358608e-21))
+        self.Ki_init = (1.523639e+02 if cell_type == "EPI" else (1.567131e+02 if cell_type == "MCELL" else 1.477115e+02))
+        self.Nai_init = (1.340062e+01 if cell_type == "EPI" else (1.594867e+01 if cell_type == "MCELL" else 1.239736e+01))
+        self.O_init = (1.787783e-04 if cell_type == "EPI" else (3.445733e-04 if cell_type == "MCELL" else 2.922449e-04))
+        self.V_init = (-9.074563e+01 if cell_type == "EPI" else (-9.133918e+01 if cell_type == "MCELL" else -8.974808e+01))
+        self.aa_init = (8.320408e-04 if cell_type == "EPI" else (7.994042e-04 if cell_type == "MCELL" else 8.899259e-04))
+        self.ap_init = (4.239121e-04 if cell_type == "EPI" else (4.072777e-04 if cell_type == "MCELL" else 4.534165e-04))
+        self.cajsr_init = (1.805047e+00 if cell_type == "EPI" else (2.016415e+00 if cell_type == "MCELL" else 1.525693e+00))
+        self.cansr_init = (1.806794e+00 if cell_type == "EPI" else (2.012225e+00 if cell_type == "MCELL" else 1.528001e+00))
+        self.cass_init = (5.749921e-05 if cell_type == "EPI" else (6.642187e-05 if cell_type == "MCELL" else 6.497341e-05))
+        self.cli_init = (3.431721e+01 if cell_type == "EPI" else (4.891277e+01 if cell_type == "MCELL" else 2.920698e+01))
+        self.clss_init = (3.431719e+01 if cell_type == "EPI" else (4.891274e+01 if cell_type == "MCELL" else 2.920696e+01))
+        self.d_init = (-2.486527e-36 if cell_type == "EPI" else (-8.334604e-30 if cell_type == "MCELL" else 1.588841e-31))
         self.fcaf_init = 1.
         self.fcafp_init = 1.
-        self.fcas_init = (9.999377e-01 if cell_type == "EPI" else (9.997540e-01 if cell_type == "M" else 9.999014e-01))
+        self.fcas_init = (9.999377e-01 if cell_type == "EPI" else (9.997540e-01 if cell_type == "MCELL" else 9.999014e-01))
         self.ff_init = 1.
         self.ffp_init = 1.
-        self.fs_init = (9.510602e-01 if cell_type == "EPI" else (9.183587e-01 if cell_type == "M" else 9.401791e-01))
-        self.hL_init = (5.916536e-01 if cell_type == "EPI" else (5.986118e-01 if cell_type == "M" else 5.566017e-01))
-        self.hLp_init = (3.476812e-01 if cell_type == "EPI" else (3.339899e-01 if cell_type == "M" else 3.115491e-01))
-        self.h_init = (8.645148e-01 if cell_type == "EPI" else (8.739077e-01 if cell_type == "M" else 8.473267e-01))
-        self.hp_init = (7.313656e-01 if cell_type == "EPI" else (7.478972e-01 if cell_type == "M" else 7.018454e-01))
-        self.iF_init = (9.997242e-01 if cell_type == "EPI" else (9.997514e-01 if cell_type == "M" else 9.996716e-01))
-        self.iFp_init = (9.997242e-01 if cell_type == "EPI" else (9.997514e-01 if cell_type == "M" else 9.996716e-01))
-        self.iS_init = (9.997235e-01 if cell_type == "EPI" else (5.702538e-01 if cell_type == "M" else 5.988908e-01))
-        self.iSp_init = (9.997241e-01 if cell_type == "EPI" else (6.351927e-01 if cell_type == "M" else 6.620692e-01))
-        self.j_init = (8.644571e-01 if cell_type == "EPI" else (8.737841e-01 if cell_type == "M" else 8.471657e-01))
-        self.jca_init = (9.999886e-01 if cell_type == "EPI" else (9.999743e-01 if cell_type == "M" else 9.999846e-01))
-        self.jp_init = (8.643527e-01 if cell_type == "EPI" else (8.735375e-01 if cell_type == "M" else 8.469014e-01))
-        self.kss_init = (1.523638e+02 if cell_type == "EPI" else (1.567130e+02 if cell_type == "M" else 1.477114e+02))
-        self.mL_init = (1.117969e-04 if cell_type == "EPI" else (9.987709e-05 if cell_type == "M" else 1.351203e-04))
-        self.m_init = (5.253231e-04 if cell_type == "EPI" else (4.619565e-04 if cell_type == "M" else 6.517154e-04))
-        self.nass_init = (1.340094e+01 if cell_type == "EPI" else (1.594922e+01 if cell_type == "M" else 1.239770e+01))
-        self.nca_i_init = (5.272668e-04 if cell_type == "EPI" else (1.257861e-03 if cell_type == "M" else 8.326009e-04))
-        self.nca_ss_init = (3.049523e-04 if cell_type == "EPI" else (5.336520e-04 if cell_type == "M" else 4.899378e-04))
-        self.xs1_init = (2.233584e-01 if cell_type == "EPI" else (2.642293e-01 if cell_type == "M" else 2.439590e-01))
-        self.xs2_init = (1.418247e-04 if cell_type == "EPI" else (1.327348e-04 if cell_type == "M" else 1.586167e-04))
+        self.fs_init = (9.510602e-01 if cell_type == "EPI" else (9.183587e-01 if cell_type == "MCELL" else 9.401791e-01))
+        self.hL_init = (5.916536e-01 if cell_type == "EPI" else (5.986118e-01 if cell_type == "MCELL" else 5.566017e-01))
+        self.hLp_init = (3.476812e-01 if cell_type == "EPI" else (3.339899e-01 if cell_type == "MCELL" else 3.115491e-01))
+        self.h_init = (8.645148e-01 if cell_type == "EPI" else (8.739077e-01 if cell_type == "MCELL" else 8.473267e-01))
+        self.hp_init = (7.313656e-01 if cell_type == "EPI" else (7.478972e-01 if cell_type == "MCELL" else 7.018454e-01))
+        self.iF_init = (9.997242e-01 if cell_type == "EPI" else (9.997514e-01 if cell_type == "MCELL" else 9.996716e-01))
+        self.iFp_init = (9.997242e-01 if cell_type == "EPI" else (9.997514e-01 if cell_type == "MCELL" else 9.996716e-01))
+        self.iS_init = (9.997235e-01 if cell_type == "EPI" else (5.702538e-01 if cell_type == "MCELL" else 5.988908e-01))
+        self.iSp_init = (9.997241e-01 if cell_type == "EPI" else (6.351927e-01 if cell_type == "MCELL" else 6.620692e-01))
+        self.j_init = (8.644571e-01 if cell_type == "EPI" else (8.737841e-01 if cell_type == "MCELL" else 8.471657e-01))
+        self.jca_init = (9.999886e-01 if cell_type == "EPI" else (9.999743e-01 if cell_type == "MCELL" else 9.999846e-01))
+        self.jp_init = (8.643527e-01 if cell_type == "EPI" else (8.735375e-01 if cell_type == "MCELL" else 8.469014e-01))
+        self.kss_init = (1.523638e+02 if cell_type == "EPI" else (1.567130e+02 if cell_type == "MCELL" else 1.477114e+02))
+        self.mL_init = (1.117969e-04 if cell_type == "EPI" else (9.987709e-05 if cell_type == "MCELL" else 1.351203e-04))
+        self.m_init = (5.253231e-04 if cell_type == "EPI" else (4.619565e-04 if cell_type == "MCELL" else 6.517154e-04))
+        self.nass_init = (1.340094e+01 if cell_type == "EPI" else (1.594922e+01 if cell_type == "MCELL" else 1.239770e+01))
+        self.nca_i_init = (5.272668e-04 if cell_type == "EPI" else (1.257861e-03 if cell_type == "MCELL" else 8.326009e-04))
+        self.nca_ss_init = (3.049523e-04 if cell_type == "EPI" else (5.336520e-04 if cell_type == "MCELL" else 4.899378e-04))
+        self.xs1_init = (2.233584e-01 if cell_type == "EPI" else (2.642293e-01 if cell_type == "MCELL" else 2.439590e-01))
+        self.xs2_init = (1.418247e-04 if cell_type == "EPI" else (1.327348e-04 if cell_type == "MCELL" else 1.586167e-04))
         self.Cai_init = (self.Cai_mM_init*1000.)
 
         # Parameters
@@ -190,7 +190,7 @@ class ToRORdDynCl:
         self.zcl = -1.
         self.zk = 1.
         self.zna = 1.
-        self.celltype = 1. if cell_type == "EPI" else 2. if cell_type == "M" else 0.
+        self.celltype = 1. if cell_type == "EPI" else 2. if cell_type == "MCELL" else 0.
 
         # 45 state variables
         self.C1 = torch.tensor([self.C1_init])
@@ -240,12 +240,11 @@ class ToRORdDynCl:
         self.xs2 = torch.tensor([self.xs2_init])
 
 
-        if not torch.jit.is_scripting():
-            self.differentiate = torch.compile(
-                self.differentiate,
-                fullgraph=True,
-                options={"triton.cudagraphs": False},
-            )
+        self.differentiate = torch.compile(
+            self.differentiate,
+            fullgraph=True,
+            options={"triton.cudagraphs": False},
+        )
         # the initial membrane voltage and state variables, in the units the model
         # integrates them in: initialize() starts every cell from these values
         self.state_values = {"V": self.V_init, "C1": self.C1_init, "C2": self.C2_init,
