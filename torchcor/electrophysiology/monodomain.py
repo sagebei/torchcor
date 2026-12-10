@@ -9,8 +9,6 @@ import torchcor as tc
 import time
 from torchcor.core import *
 from pathlib import Path
-import pandas as pd
-from torchcor.signalanalysis.signalanalysis.ecg_QS import Ecg
 from torchcor.tools.igbwriter import IGBWriter
 from torchcor.tools.igbreader import IGBReader
 from torchcor.core.mesh import region_node_idx
@@ -460,90 +458,33 @@ class Monodomain:
                                      frame_path=self.result_path / f"igb_vtk/frame_{i}.vtk")
         
 
-    def phie_recovery(self, Vm=None, a_tol=1e-5, r_tol=1e-5, max_iter=1000, verbose=False):
-        """Recover the extracellular potential phi_e from the monodomain Vm.
+    def _on_tissue(self, x):       # x (all nodes) on the nodes Vm is solved on: all here (Bidomain: tissue)
+        return x
 
-        Solves the pseudo-bidomain elliptic problem  K_ie phi_e = -K_i Vm  per
-        time frame, where K_ie is assembled with (sigma_i + sigma_e) and K_i with
-        sigma_i, gauged to zero mean (the operator is singular up to a constant).
-
-        Requires bidomain conductivities (il, it, el, et).  Pass ``Vm`` directly
-        or leave it ``None`` to load ``result_path/Vm.pt``.  Returns the
-        ``(T, N_nodes)`` phi_e field, also saved to ``result_path/Phi_e.pt``
-        when ``result_path`` is set.
-        """
-        if self.sigma_i is None or self.sigma_e is None:
-            self.sigma_i, self.sigma_e, self.sigma_m = self.conductivity.calculate_sigma(self.fibres)
-        if self.sigma_i is None or self.sigma_e is None:
-            raise Exception("phie_recovery needs bidomain conductivities (il, it, el, et).")
-
+    def phie_recovery(self, points, Vm=None, sigma_b=1.0, unit_conversion=1000):
+        if isinstance(points, (str, Path)):
+            points = np.loadtxt(points, skiprows=1, ndmin=2) / unit_conversion
         if Vm is None:
             Vm = torch.load(self.result_path / "Vm.pt")
-        Vm = Vm.to(self.device)
+        if self.K is None:
+            self.assemble()
 
-        def stiffness(sigma):
-            if (self.elems.Ln.data is not None) and (self.elems.Tr.data is not None):
-                matrices = Matrices1D_3DSurface(vertices=self.nodes, elems=self.elems, device=self.device, dtype=self.dtype)
-            elif self.elems.Tr.data is not None:
-                matrices = Matrices3DSurface(vertices=self.nodes, triangles=self.elems.Tr.data, device=self.device, dtype=self.dtype)
-            else:
-                matrices = Matrices3D(vertices=self.nodes, tetrahedrons=self.elems.Tt.data, device=self.device, dtype=self.dtype)
-            K, _ = matrices.assemble_matrices(sigma)
-            return K.coalesce()
+        f64 = torch.float64
+        points = torch.as_tensor(points, dtype=f64, device=self.device)
+        nodes = self._on_tissue(self.nodes).to(f64)
+        r = torch.cdist(points, nodes, compute_mode="donot_use_mm_for_euclid_dist")
+        W = r.add_(2.0 / self.Chi).reciprocal_()                # 1 / (r + cell radius), (points, nodes)
+        K = self.K.to(f64)
+        # K's rows sum to 0 (no net current); in float32 they do not quite, and the net
+        # current that leaves would dominate the far field: take the row sums out
+        row_sums = K @ torch.ones(K.shape[1], dtype=f64, device=self.device)
+        phi_e = []
+        for v in Vm:
+            v = self._on_tissue(v.to(device=self.device, dtype=f64))
+            phi_e.append(W @ (K @ v - row_sums * v))
+        phi_e = (torch.stack(phi_e) * (-self.Chi / (4 * torch.pi * sigma_b))).to(Vm.dtype)
 
-        K_ie = stiffness(self.sigma_i + self.sigma_e)   # (sigma_i + sigma_e) stiffness
-        K_i = stiffness(self.sigma_i)                   # sigma_i stiffness
-
-        pcd = Preconditioner()
-        pcd.create_Jocobi(K_ie)
-        cg = ConjugateGradient(pcd, K_ie, dtype=torch.float64)
-        cg.initialize(x=torch.zeros_like(Vm[0]), linear_guess=True)
-
-        K_ie = K_ie.to_sparse_csr()
-        K_i = K_i.to_sparse_csr()
-
-        phie_list = []
-        for i in range(Vm.shape[0]):
-            b = -K_i @ Vm[i, :]
-            phi_e, n_iter = cg.solve(b, a_tol=a_tol, r_tol=r_tol, max_iter=max_iter)
-            phi_e = phi_e.clone()                       # detach from CG's reused internal buffer
-            phi_e -= phi_e.mean()                       # gauge the constant null-space
-            phie_list.append(phi_e)
-            if verbose:
-                print(f"phi_e frame {i}: [{phi_e.min().item():.3f}, {phi_e.max().item():.3f}] | CG {n_iter}", flush=True)
-
-        phi_e_all = torch.stack(phie_list, dim=0)
         if self.result_path is not None:
             self.result_path.mkdir(parents=True, exist_ok=True)
-            torch.save(phi_e_all.cpu(), self.result_path / "Phi_e.pt")
-        return phi_e_all
-
-
-    def simulated_ECG(self):
-        im = IGBWriter({
-            "fname": os.path.join(self.result_path, "phie.igb"),
-            "Tend": self.T + 1,
-            "nt": self.nt + 1,
-            "nx": self.n_nodes,
-            "ny": 1,
-            "nz": 1
-        })
-
-        path = os.path.join(self.result_path, "Phi_e.pt")
-        phie = torch.load(path).numpy()
-        for p in phie:
-           im.imshow(p)
-        
-        ECGs = Ecg(os.path.join(self.result_path, 'phie.igb'), dt=1)
-
-        lp, hp = 100, 0.01
-        ECGs.filter = 'butterworth'
-        ECGs.apply_filter(freq_filter=lp, order=2, sample_freq=1000, filter_type='low')
-        ECGs.apply_filter(freq_filter=hp, order=2, sample_freq=1000, filter_type='high')
-        
-        ECGspd = pd.DataFrame(ECGs.data)
-        print(ECGspd.columns)
-        ECGspd.to_csv(self.result_path / 'simulated_filtered.dat', sep=' ', header=False, mode='w')
-
-
-
+            torch.save(phi_e.cpu(), self.result_path / "Phi_e.pt")
+        return phi_e

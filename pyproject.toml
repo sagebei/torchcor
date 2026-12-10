@@ -33,9 +33,4 @@ packages = [
     "torchcor.electrophysiology",
     "torchcor.electrocardiogram",
     "torchcor.tools",
-    "torchcor.electrodes",
-    "torchcor.signalanalysis",
-    "torchcor.signalanalysis.io",
-    "torchcor.signalanalysis.signalanalysis",
-    "torchcor.signalanalysis.signalplot",
-    "torchcor.signalanalysis.tools"] 
+    "torchcor.electrodes"]
