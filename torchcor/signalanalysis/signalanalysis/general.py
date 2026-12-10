@@ -8,8 +8,6 @@ from typing import List, Union, Optional
 
 from torchcor.signalanalysis import tools
 
-# plt.style.use('seaborn')
-
 
 class Signal:
     """Base class for general signal, either ECG or VCG
@@ -17,7 +15,7 @@ class Signal:
     Attributes
     ----------
     data : pd.DataFrame
-        Raw ECG data for the different leads
+        Signal data, one column per lead, indexed by time (ms)
     filename : str
         Filename for the location of the data
     normalised : bool
@@ -40,23 +38,27 @@ class Signal:
         Record of the RMS data for the signal
     qrs_start : list of float
         Times calculated for the start of the QRS complex
-    qrs_end : end
+    qrs_end : list of float
         Times calculated for the end of the QRS complex
-    twave_end : end
+    twave_end : list of float
         Times calculated for the end of the T-wave
     data_source : str
-        Source for the data, if known e.g. Staff III database, CARP simulation, etc.
-    comments : str
+        Source for the data, if known e.g. Staff III database, simulation, etc.
+    comments : list
         Any further details known about the data, e.g. sex, age, etc.
+    filter : {'butterworth', 'savitzky-golay', None}
+        Filter to apply to the data
 
     Methods
     -------
-    get_rms(unipolar_only=True)
-        Returns the RMS of the combined signal
-    get_n_beats(threshold=0.5, separation=0.2, plot=False, **kwargs)
+    get_rms(preprocess_data=None, drop_columns=None)
+        Calculates the RMS of the combined signal
+    get_peaks(threshold=0.4, min_separation=200, plot=False)
+        Finds the peaks of the RMS signal
+    get_beats(reset_index=True, offset_start=None, offset_end=None, plot=False)
         Splits the full signal into individual beats
-    plot(separate_beats=False)
-        Plot the ECG data
+    plot_peaks(), plot_beats(offset_end=None)
+        Plot the RMS signal with the detected peaks/beats
     """
     def __init__(self,
                  **kwargs):
@@ -64,11 +66,11 @@ class Signal:
 
         Parameters
         ----------
-        normalise : str
+        normalise : bool
             Whether or not to normalise all ECG leads, default=False
         filter : {'butterworth', 'savitzky-golay'}, optional
             Whether to apply a filter to the signal data, and if so, which filter to apply. Keyword arguments for
-            each filter can then be passed (see filters in signalanalysis.tools.maths for details)
+            each filter can then be passed (see filters in torchcor.signalanalysis.tools.maths for details)
         """
         # Properties that can be derived subsequently to opening the file
         self.data = pd.DataFrame(dtype=float)
@@ -105,10 +107,9 @@ class Signal:
             self.filter = None
 
     def reset(self):
-        """Reset all properties of the class
+        """Reset all attributes, including `filename`, `normalised` and `filter`, to their empty values
 
-        Function called when reading in new data into an existing class (for some reason), which would make these
-        properties and attributes clash with the other data
+        Called before reading data into an existing object, so that attributes derived from other data do not persist
         """
         self.data = pd.DataFrame(dtype=float)
         self.filename = str()
@@ -137,8 +138,8 @@ class Signal:
 
         See Also
         --------
-        :py:meth:`signalanalysis.tools.maths.filter_butterworth` : Potential filter
-        :py:meth:`signalanalysis.tools.maths.filter_savitzkygolay` : Potential filter
+        :py:meth:`torchcor.signalanalysis.tools.maths.filter_butterworth` : Potential filter
+        :py:meth:`torchcor.signalanalysis.tools.maths.filter_savitzkygolay` : Potential filter
         """
         if self.filter == 'butterworth':
             self.data = tools.maths.filter_butterworth(self.data, **kwargs)
@@ -201,14 +202,13 @@ class Signal:
                   **kwargs):
         """ Get the peaks of the RMS signal.
 
-        It is often the case that, to determine the number of beats, the peaks in the signal must be determined. This is
-        usually done using the RMS of the signal, as demonstrated here. For alternative methods, this method is
-        overwritten.
+        The peaks of the RMS signal mark the beats. Subclasses that detect beats differently (e.g. Egm) override
+        this method.
 
         Parameters
         ----------
         threshold : float {0<1}, optional
-            Minimum value to search for for a peak in RMS signal to determine when a beat has occurred, default=0.33
+            Minimum peak height, as a fraction of the maximum of the RMS signal, default=0.4
         min_separation : float, optional
             Minimum separation (in ms) required between neighbouring peaks in a given signal (correlates to the minimum
             pacing rate expected), default=200ms
@@ -219,7 +219,7 @@ class Signal:
         -------
         self.n_beats : int
             Number of beats in signal
-        self.n_beats_threshold : int
+        self.n_beats_threshold : float
             A record of the threshold value used to determine when a peak in the signal could potentially be counted
             as a 'peak'
         self.t_peaks : list of float
@@ -259,11 +259,10 @@ class Signal:
                   offset_end: Optional[float] = None,
                   plot: bool = False,
                   **kwargs):
-        """Calculate the number of beats in a given signal, and save the individual beats to the object for later use
+        """Split the signal into individual beats and save them to the object for later use
 
-        When given the raw data of a given signal (ECG or VCG), will estimate the number of beats recorded in the trace
-        based on the RMS of the signal exceeding a threshold value. The estimated individual beats will then be saved in
-        a list.
+        The beats are delimited around the peaks of the RMS signal found by :meth:`get_peaks` (called if not yet run).
+        The individual beats are saved in a list.
 
         Parameters
         ----------
@@ -272,9 +271,9 @@ class Signal:
             or whether to leave them with the original time index (false), default=True
         offset_start, offset_end : float, optional
             Time in ms to offset from the prior peak (``offset_start``) and from the following peak (``offset_end``)
-            when extracting individual beats, default=None
+            when extracting individual beats, default=None (max(0.6*BCL, 30) and max(0.1*BCL, 30) respectively)
         plot : bool
-            Whether to plot the overall signal, showing where the demarcation between individual plots has been made
+            Whether to plot the RMS signal, showing the demarcation between individual beats
 
         Other Parameters
         ----------------
@@ -300,8 +299,8 @@ class Signal:
 
         See Also
         --------
-        :py:meth:`signalanalysis.signalplot.general.Signal.get_peaks` : Method to find peaks in the RMS signal
-        :py:meth:`signalanalysis.signalplot.general.Signal.get_rms` : RMS signal calculation required for getting n_beats
+        :py:meth:`torchcor.signalanalysis.signalanalysis.general.Signal.get_peaks` : Finds peaks in the RMS signal
+        :py:meth:`torchcor.signalanalysis.signalanalysis.general.Signal.get_rms` : RMS signal used by get_peaks
         """
 
         if self.t_peaks is None:
@@ -313,9 +312,8 @@ class Signal:
             self.beats = [self.data]
             self.beat_start = [self.data.index[0]]
         else:
-            # Calculate series of cycle length values, before then using this to estimate the start and end times of
-            # each beat. The offset from the previous peak will be assumed at 0.4*BCL, while the offset from the
-            # following peak will be 0.1*BCL (both with a minimum value of 30ms)
+            # Use the cycle lengths between peaks to set the start and end times of each beat. By default a beat
+            # starts 0.6*BCL after the previous peak and ends 0.1*BCL before the following peak (both at least 30ms)
             if offset_start is None:
                 bcls = np.diff(self.t_peaks)
                 offset_start_list = [max(0.6*bcl, 30) for bcl in bcls]
@@ -381,7 +379,9 @@ class Signal:
 
         When manipulating time data, it can often fall out of sync with the time values for the data, e.g. the data
         are recorded every 2ms, then searching for a value at 5ms will be difficult. This function realigns a
-        sequence of time data to the possible values.
+        sequence of time data to the possible values: DataFrame entries are clipped to [0, last index value] and
+        mapped to the nearest index value (NaN is kept); list and scalar values are mapped to the first index value
+        at or above them (values beyond the end are clipped to the last index value).
 
         Parameters
         ----------
@@ -403,14 +403,13 @@ class Signal:
             new_sequence = original_sequence.applymap(lambda y: min(self.data.index, key=lambda x: abs(x-y)))
             new_sequence[pd.isna(original_sequence)] = float("nan")
         elif isinstance(original_sequence, list):
-            # This will technically always find the index greater than the requested value, which may be one step
-            # higher than the *actual* closest value, but the difference is judged to be marginal for an approx. five
-            # times faster find!
+            # Take the first index value >= the requested value rather than the closest one: at most one step off,
+            # and about five times faster
             new_sequence = list()
             for element in original_sequence:
                 if element > self.data.index[-1]:
                     element = self.data.index[-1]
-                # Below expression is recommended instead of np.where(self.data.index >= original_sequence)[0][0]
+                # np.asarray(cond).nonzero() is the form NumPy recommends over single-argument np.where(cond)
                 # https://numpy.org/doc/stable/reference/generated/numpy.where.html
                 new_sequence.append(self.data.index[np.asarray(self.data.index >= original_sequence).nonzero()[0][0]])
         else:
@@ -429,8 +428,7 @@ def get_signal_rms(signal: pd.DataFrame,
     """Calculate the ECG(RMS) of the ECG as a scalar
 
     .. deprecated::
-        The use of this module is deprecated, and the internal class method should be used in preference (
-        signalanalysis.signalplot.general.Signal.get_rms())
+        Use :meth:`torchcor.signalanalysis.signalanalysis.general.Signal.get_rms` instead
 
     Parameters
     ----------
@@ -441,21 +439,21 @@ def get_signal_rms(signal: pd.DataFrame,
 
     Returns
     -------
-    signal_rms : list of float
+    signal_rms : pd.Series
         Scalar RMS ECG or VCG data
 
     Notes
     -----
     The scalar RMS is calculated according to
 
-    .. math:: \sqrt{\frac{1}{n}\sum_{i=1}^n (\textnormal{ECG}_i^2(t))}
+    .. math:: \\sqrt{\\frac{1}{n}\\sum_{i=1}^n (\\textnormal{ECG}_i^2(t))}
 
     for all leads available from the signal (12 for ECG, 3 for VCG). If unipolar_only is set to true, then ECG RMS is
     calculated using only 'unipolar' leads. This uses V1-6, and the non-augmented limb leads (VF, VL and VR)
 
-    ..math:: VF = LL-V_{WCT} = \frac{2}{3}aVF
-    ..math:: VL = LA-V_{WCT} = \frac{2}{3}aVL
-    ..math:: VR = RA-V_{WCT} = \frac{2}{3}aVR
+    .. math:: VF = LL-V_{WCT} = \\frac{2}{3}aVF
+    .. math:: VL = LA-V_{WCT} = \\frac{2}{3}aVL
+    .. math:: VR = RA-V_{WCT} = \\frac{2}{3}aVR
 
     References
     ----------
@@ -522,8 +520,7 @@ def get_twave_end(ecgs: Union[List[pd.DataFrame], pd.DataFrame],
         Signal data, either ECG or VCG
     leads : str, optional
         Which lead to check for the T-wave - usually this is either 'LII' or 'V5', but can be set to a list of
-        various leads. If set to 'global', then all T-wave values will be calculated. Will return all values unless
-        return_median flag is set. Default 'LII'
+        various leads. If set to 'global', all leads are used. Default 'LII'
     i_distance : int, optional
         Distance between peaks in the gradient, i.e. will direct that the function will only find the points of
         maximum gradient (representing T-wave, etc.) with a minimum distance given here (in terms of indices,
@@ -537,17 +534,17 @@ def get_twave_end(ecgs: Union[List[pd.DataFrame], pd.DataFrame],
         zeroline. In line with Hermans et al., this is usually the start of the QRS complex, with the baseline
         calculated as the median amplitude of the 30ms before this point.
     return_median : bool, optional
-        Whether or not to return an average of the leads requested, default=True
+        Whether to add the median over the requested leads as column 'median', default=True
     remove_outliers : bool, optional
-        Whether to remove T-wave end values that are greater than 1 standard deviation from the mean from the data. Only
-        has an effect if more than one lead is provided, and return_average is True. Default=True
+        Whether to iteratively exclude leads whose T-wave end lies 2 or more standard deviations from the median before
+        taking the median. Only used if return_median is True. Default=True
     plot_result : bool, optional
         Whether to plot the results or not, default=False
 
     Returns
     -------
     twave_ends : list of pd.DataFrame
-        Time value for when T-wave is estimated to have ended.
+        For each ECG, a one-row DataFrame of T-wave end times, one column per lead (plus 'median' if requested)
 
     Notes
     -----
@@ -606,9 +603,8 @@ def get_twave_end(ecgs: Union[List[pd.DataFrame], pd.DataFrame],
             for lead in ecg_leads:
                 baseline_vals[i_ecg].loc[0, lead] = np.median(ecg_leads[lead][baseline_start:baseline_adjust[i_ecg]])
 
-    # Find last peak in gradient (with the limitations imposed by only looking for a single peak within the range
-    # defined by i_distance, to minimise the effect of 'wibbles' in the ecg), then by basic trig find the
-    # x-intercept (which is used as the T-wave end point)
+    # Take the last peak of the normalised gradient (peaks at least i_distance samples apart, to ignore small
+    # 'wobbles' in the ECG) and extrapolate the tangent there to the baseline; the intercept is the T-wave end
     # noinspection PyUnresolvedReferences
     i_peaks = [pd.DataFrame(columns=ecg.columns, index=[0]) for ecg in ecgs_leads]
     twave_ends = [pd.DataFrame(columns=ecg.columns, index=[0]) for ecg in ecgs_leads]
@@ -646,7 +642,7 @@ def get_twave_end(ecgs: Union[List[pd.DataFrame], pd.DataFrame],
         from sklearn import preprocessing
 
         for i_ecg, ecg in enumerate(ecgs):
-            # Extract required variables into temporary files (makes code more readable!)
+            # Results for this ECG
             twave_end = twave_ends[i_ecg]
             i_peak = i_peaks[i_ecg]
             ecg_grad_normalised = ecgs_grad_normalised[i_ecg]

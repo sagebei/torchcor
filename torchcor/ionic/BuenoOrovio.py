@@ -4,7 +4,6 @@ from math import exp, log, sqrt, tanh
 from typing import Optional, List
 
 
-@torch.jit.script
 class BuenoOrovio:
     def __init__(self, 
                  dt: float, 
@@ -69,19 +68,20 @@ class BuenoOrovio:
         self.w_inf_star = 0.78
         self.V_init = self.V_0 if self.modelformulation == self.TRANSFORM else 0.
 
-        # 0 lookup tables
-
-        # 3 states variables
+        # 3 state variables
         self.s = torch.tensor([self.s_init])
         self.v = torch.tensor([self.v_init])
         self.w = torch.tensor([self.w_init])
 
-        if not torch.jit.is_scripting():
-            self.differentiate = torch.compile(
-                self.differentiate,
-                fullgraph=True,
-                options={"triton.cudagraphs": False},
-            )
+        self.differentiate = torch.compile(
+            self.differentiate,
+            fullgraph=True,
+            options={"triton.cudagraphs": False},
+        )
+        # the initial membrane voltage and state variables, in the units the model
+        # integrates them in: initialize() starts every cell from these values
+        self.state_values = {"V": self.V_init, "s": self.s_init, "v": self.v_init, "w": self.w_init}
+        self.state_variables = list(self.state_values.keys())[1:]     # all but V
 
 
     def interpolate(self, X, table, mn: float, mx: float, res: float, step: float, mx_idx: int):
@@ -100,16 +100,16 @@ class BuenoOrovio:
     def initialize(self, n_nodes: int):
         self.construct_tables()
         
-        V = torch.full((n_nodes,), self.V_init, device=self.device, dtype=self.dtype)
+        V = torch.full((n_nodes,), self.state_values["V"], device=self.device, dtype=self.dtype)
 
-        self.s = torch.full((n_nodes,), self.s_init, device=self.device, dtype=self.dtype)
-        self.v = torch.full((n_nodes,), self.v_init, device=self.device, dtype=self.dtype)
-        self.w = torch.full((n_nodes,), self.w_init, device=self.device, dtype=self.dtype)
+        self.s = torch.full((n_nodes,), self.state_values["s"], device=self.device, dtype=self.dtype)
+        self.v = torch.full((n_nodes,), self.state_values["v"], device=self.device, dtype=self.dtype)
+        self.w = torch.full((n_nodes,), self.state_values["w"], device=self.device, dtype=self.dtype)
 
         return V
 
     def differentiate(self, V):
-        # Compute storevars and external modvars
+        # Ionic currents and Iion
         u = (((V-(self.V_0))/self.V_mu) if (self.modelformulation==self.TRANSFORM) else V)
         Jfi = (((((-self.v)*(((u-(self.theta_v)) >= 0.).to(self.dtype)))*(u-(self.theta_v)))*(self.u_u-(u)))/self.tau_fi)
         Jsi = ((((-(((u-(self.theta_w_3)) >= 0.).to(self.dtype)))*self.w)*self.s)/self.tau_si)
@@ -120,7 +120,7 @@ class BuenoOrovio:
         Jso = (Jso1+Jso2)
         Iion = (((Jfi+Jso)+Jsi)*(self.V_mu if (self.modelformulation==self.TRANSFORM) else 1.0))
 
-        # Complete Forward Euler Update
+        # Forward Euler update
         tau_s = (((1.-((((u-(self.theta_w)) >= 0.).to(self.dtype))))*self.tau_s1)+((((u-(self.theta_w)) >= 0.).to(self.dtype))*self.tau_s2))
         tau_v_minus = (((1.-((((u-(self.theta_v_minus)) >= 0.).to(self.dtype))))*self.tau_v1_minus)+((((u-(self.theta_v_minus)) >= 0.).to(self.dtype))*self.tau_v2_minus))
         tau_w_minus = (self.tau_w1_minus+(((self.tau_w2_minus-(self.tau_w1_minus))*(1.+(torch.tanh((self.k_w_minus*(u-(self.u_w_minus)))))))/2.))
@@ -145,7 +145,7 @@ if __name__ == "__main__":
     import matplotlib.pyplot as plt
     import numpy as np
     dt = 0.01
-    dt_imp = float(np.float32(dt))   # limpet keeps the IMP time step in a float
+    dt_imp = float(np.float32(dt))   # single-precision time step, as in the reference implementation
     stimulus = 60
     device = torch.device(f"cuda:0" if torch.cuda.is_available() else "cpu")
     ionic = BuenoOrovio(formulation="TRANSFORM", 

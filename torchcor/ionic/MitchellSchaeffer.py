@@ -4,7 +4,6 @@ from math import exp, log, sqrt
 from typing import Optional, List
 
 
-@torch.jit.script
 class MitchellSchaeffer:
     def __init__(self, 
                  dt: float, 
@@ -33,17 +32,18 @@ class MitchellSchaeffer:
         self.tau_out = 5.0
         self.V_init = self.V_min
 
-        # 0 lookup tables
-
-        # 1 states variables
+        # 1 state variable
         self.h = torch.tensor([self.h_init])
 
-        if not torch.jit.is_scripting():
-            self.differentiate = torch.compile(
-                self.differentiate,
-                fullgraph=True,
-                options={"triton.cudagraphs": False},
-            )
+        self.differentiate = torch.compile(
+            self.differentiate,
+            fullgraph=True,
+            options={"triton.cudagraphs": False},
+        )
+        # the initial membrane voltage and state variables, in the units the model
+        # integrates them in: initialize() starts every cell from these values
+        self.state_values = {"V": self.V_init, "h": self.h_init}
+        self.state_variables = list(self.state_values.keys())[1:]     # all but V
 
 
     def interpolate(self, X, table, mn: float, mx: float, res: float, step: float, mx_idx: int):
@@ -62,20 +62,20 @@ class MitchellSchaeffer:
     def initialize(self, n_nodes: int):
         self.construct_tables()
         
-        V = torch.full((n_nodes,), self.V_init, device=self.device, dtype=self.dtype)
+        V = torch.full((n_nodes,), self.state_values["V"], device=self.device, dtype=self.dtype)
 
-        self.h = torch.full((n_nodes,), self.h_init, device=self.device, dtype=self.dtype)
+        self.h = torch.full((n_nodes,), self.state_values["h"], device=self.device, dtype=self.dtype)
 
         return V
 
     def differentiate(self, V):
-        # Compute storevars and external modvars
+        # Ionic currents and Iion
         Uamp = (self.V_max-(self.V_min))
         Jin = ((((self.h*((V-(self.V_min))/Uamp))*(((V-(self.V_min))/Uamp)-(self.a_crit)))*((self.V_max-(V))/Uamp))/self.tau_in)
         Jout = (-(((V-(self.V_min))/Uamp)/self.tau_out))
         Iion = ((-Uamp)*(Jin+Jout))
 
-        # Complete Forward Euler Update
+        # Forward Euler update
         U = ((V-(self.V_min))/Uamp)
         diff_h = (torch.where((U<self.V_gate), ((1.-(self.h))/self.tau_open), ((-self.h)/self.tau_close)))
         h_new = self.h+diff_h*self.dt
@@ -90,7 +90,7 @@ if __name__ == "__main__":
     import matplotlib.pyplot as plt
     import numpy as np
     dt = 0.01
-    dt_imp = float(np.float32(dt))   # limpet keeps the IMP time step in a float
+    dt_imp = float(np.float32(dt))   # single-precision time step, as in the reference implementation
     stimulus = 0.3
     device = torch.device(f"cuda:0" if torch.cuda.is_available() else "cpu")
     ionic = MitchellSchaeffer(dt=dt_imp, 

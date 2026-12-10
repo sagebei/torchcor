@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "torchcor"
-version = "1.0.6"
-description = "High-Performance Large-Scale Cardic Electrophysiology Simulations on GPUs"
+version = "2.0.0.dev0"
+description = "High-Performance Cardic Simulations on GPUs"
 authors = [{ name = "Bei Zhou", email = "bei.zhou@imperial.ac.uk" }]
 readme = "README.md" 
 requires-python = ">=3.10"
@@ -14,27 +14,24 @@ dependencies = [
     "matplotlib>=3.8",
     "numpy>=1.26",
     "pygmsh>=7.1",
-    "nvidia-ml-py>=12",
     "pyvista>=0.45",
     "scipy>=1.13",
-
-    # Critical: pandas 3.0 currently breaks wfdb import
     "pandas>=2.2.3,<3",
-
-    # Keep wfdb but do not force newer incompatible pandas
-    "wfdb>=4.3.0,<5",
-
     "seaborn>=0.13",
     "scikit-learn>=1.4",
+    "ninja>=1.11",
 ]
 
 [tool.setuptools]
 packages = [
     "torchcor", 
     "torchcor.core", 
+    "torchcor.mechanics",
+    "torchcor.hemodynamics",
+    "torchcor.electromechanics",
     "torchcor.ionic", 
-    "torchcor.simulator",
-    "torchcor.ecg",
+    "torchcor.electrophysiology",
+    "torchcor.electrocardiogram",
     "torchcor.tools",
     "torchcor.electrodes",
     "torchcor.signalanalysis",

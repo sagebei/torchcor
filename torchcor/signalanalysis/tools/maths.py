@@ -8,7 +8,7 @@ from scipy.spatial import distance
 
 
 def asin2(x: float, y: float) -> float:
-    """Function to return the inverse sin function across the range (-pi, pi], rather than (-pi/2, pi/2]
+    """Function to return the inverse sin function across the range (-pi, pi], rather than [-pi/2, pi/2]
 
     Parameters
     ----------
@@ -33,7 +33,7 @@ def asin2(x: float, y: float) -> float:
 
 
 def acos2(x: float, y: float) -> float:
-    """Function to return the inverse cos function across the range (-pi, pi], rather than (0, pi]
+    """Function to return the inverse cos function across the range (-pi, pi], rather than [0, pi]
 
     Parameters
     ----------
@@ -61,8 +61,8 @@ def filter_butterworth(data: Union[np.ndarray, pd.DataFrame],
                        filter_type: str = 'low') -> Union[np.ndarray, pd.DataFrame]:
     """Filter data using Butterworth filter
 
-    Filter a given set of data using a Butterworth filter, designed to have a specific passband for desired
-    frequencies. It is set up to use seconds, not milliseconds.
+    Filter a given set of data using a zero-phase (forward-backward) Butterworth filter, designed to have a specific
+    passband for desired frequencies.
 
     Parameters
     ----------
@@ -72,7 +72,7 @@ def filter_butterworth(data: Union[np.ndarray, pd.DataFrame],
         Sampling rate of data (Hz), default=500. If data passed as dataframe, the sample_freq will be calculated from
         the dataframe index.
     freq_filter : int or float
-        Cut-off frequency for filter, default=40
+        Cut-off frequency for filter (Hz), default=40
     order : int
         Order of the Butterworth filter, default=2
     filter_type : {'low', 'high', 'band'}
@@ -80,12 +80,12 @@ def filter_butterworth(data: Union[np.ndarray, pd.DataFrame],
 
     Returns
     -------
-    filter_out : np.ndarray
-        Output filtered data
+    filter_out : np.ndarray or pd.DataFrame
+        Output filtered data, of the same type as `data`
 
     Notes
     -----
-    Data should be passed using milliseconds rather than seconds
+    A dataframe index must be time in milliseconds (the mean step must lie in [1, 50] ms)
     """
 
     # Define filter window (expressed as a fraction of the Nyquist frequency, which is half the sampling rate)
@@ -110,7 +110,7 @@ def filter_savitzkygolay(data: pd.DataFrame,
                          order: int = 2,
                          deriv: int = 0,
                          delta: float = 1.0):
-    """Filter EGM data using a Savitzky-Golay filter
+    """Filter data using a Savitzky-Golay filter
 
     Filter a given set of data using a Savitzky-Golay filter, designed to smooth data using a convolution process
     fitting to a low-degree polynomial within a given window. Default values are either taken from scipy
@@ -121,8 +121,8 @@ def filter_savitzkygolay(data: pd.DataFrame,
     data : pd.DataFrame
         Data to filter
     window_length : float, optional
-        The length of the filter window in seconds. When passed to the scipy filter, will be converted to a
-        positive odd integer (i.e. the number of coefficients). Default=50ms
+        The length of the filter window in units of the index (ms). Converted to the number of samples it spans,
+        rounded up to an odd number, before being passed to the scipy filter. Default=50ms
     order : int, optional
         The order of the polynomial used to fit the samples. polyorder must be less than window_length. Default=2
     deriv : int, optional
@@ -156,11 +156,14 @@ def filter_savitzkygolay(data: pd.DataFrame,
 
 
 def normalise_signal(data: Union[np.ndarray, pd.DataFrame]) -> Union[np.ndarray, pd.DataFrame]:
-    """Returns a normalised signal, such that the maximum value in the signal is 1, or the minimum is -1
+    """Returns a normalised signal, scaled by its maximum absolute value
+
+    An np.ndarray is returned as |data| / max(|data|), so the sign is discarded; each column of a pd.DataFrame is
+    divided by its own maximum absolute value, keeping the sign.
 
     Parameters
     ----------
-    data : np.ndarray
+    data : np.ndarray or pd.DataFrame
         Signal to be normalised
 
     Returns
@@ -183,7 +186,8 @@ def get_median(data: pd.DataFrame,
                remove_outliers: bool = True) -> pd.DataFrame:
     """ Add the median value of data to a dataframe
 
-    TODO: Complete this code if required (currently only potentially useful for T-wave analysis)
+    `data` is a one-row DataFrame (e.g. T-wave end times per lead). If `remove_outliers`, columns lying 2 or more
+    standard deviations from the median are dropped iteratively first. The median is stored in column 'median'.
     """
 
     exclude_column = list()
@@ -224,7 +228,7 @@ def simplex_volume(*, vertices=None, sides=None) -> float:
     if (vertices is None) == (sides is None):
         raise ValueError("Exactly one of vertices and sides must be given")
 
-    # β_ij = |v_i - v_k|²
+    # β_ij = |v_i - v_j|²
     if sides is None:
         vertices = np.asarray(vertices, dtype=float)
         sq_dists = distance.pdist(vertices, metric='sqeuclidean')

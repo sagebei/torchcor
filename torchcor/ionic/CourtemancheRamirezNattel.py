@@ -3,7 +3,6 @@ import torchcor as tc
 from math import log, exp, expm1
 from typing import Optional, List
 
-@torch.jit.script
 class CourtemancheRamirezNattel:
     def __init__(self, 
                  dt: float, 
@@ -105,7 +104,7 @@ class CourtemancheRamirezNattel:
         self.maxIpCa = 0.275
         self.maxIup = 0.005
 
-        # Cai_TableIndex
+        # Column indices of the Cai lookup table
         self.carow_1_idx = 0
         self.carow_2_idx = 1
         self.carow_3_idx = 2
@@ -113,7 +112,7 @@ class CourtemancheRamirezNattel:
         self.f_Ca_rush_larsen_A_idx = 4
         self.Cai_NROWS = 5
 
-        # V_TableIndex
+        # Column indices of the V lookup table
         self.GKur_idx = 0
         self.INaK_idx = 1
         self.IbNa_idx = 2
@@ -148,13 +147,13 @@ class CourtemancheRamirezNattel:
         self.xs_rush_larsen_B_idx = 31
         self.V_NROWS = 32
 
-        # fn_TableIndex
+        # Column indices of the fn lookup table
         self.u_rush_larsen_A_idx = 0
         self.v_rush_larsen_A_idx = 1
         self.v_rush_larsen_B_idx = 2
         self.fn_NROWS = 3
 
-        # Cai_TableParam
+        # Cai lookup table: range, resolution and index bounds
         self.Cai_T_mn = 3e-4
         self.Cai_T_mx = 30.0
         self.Cai_T_res = 3e-4
@@ -162,7 +161,7 @@ class CourtemancheRamirezNattel:
         self.Cai_T_mn_idx = 0
         self.Cai_T_mx_idx = int((self.Cai_T_mx - self.Cai_T_mn) * self.Cai_T_step) - 1
 
-        # V_TableParam
+        # V lookup table: range, resolution and index bounds
         self.V_T_mn = -200.
         self.V_T_mx = 200.
         self.V_T_res = 0.1
@@ -170,7 +169,7 @@ class CourtemancheRamirezNattel:
         self.V_T_mn_idx = 0.
         self.V_T_mx_idx = int((self.V_T_mx - self.V_T_mn) * self.V_T_step) - 1
 
-        # fn_TableParam
+        # fn lookup table: range, resolution and index bounds
         self.fn_T_mn = -2e-11
         self.fn_T_mx = 10.0e-11
         self.fn_T_res = 2e-15
@@ -183,7 +182,7 @@ class CourtemancheRamirezNattel:
         self.V_tab = torch.tensor([1.0])
         self.fn_tab = torch.tensor([1.0])
 
-        # 19 states variables
+        # 19 state variables
         self.Ca_rel = torch.tensor([self.Ca_rel_init])
         self.Ca_up = torch.tensor([self.Ca_up_init])
         self.Cai = torch.tensor([self.Cai_init])
@@ -207,12 +206,21 @@ class CourtemancheRamirezNattel:
         self.f_Ca_rush_larsen_B = exp(((-self.dt)/self.tau_f_Ca))
         self.u_rush_larsen_B = exp(((-self.dt)/self.tau_u))
 
-        if not torch.jit.is_scripting():
-            self.differentiate = torch.compile(
-                self.differentiate,
-                fullgraph=True,
-                options={"triton.cudagraphs": False},
-            )
+        self.differentiate = torch.compile(
+            self.differentiate,
+            fullgraph=True,
+            options={"triton.cudagraphs": False},
+        )
+        # the initial membrane voltage and state variables, in the units the model
+        # integrates them in: initialize() starts every cell from these values
+        self.state_values = {"V": self.V_init, "Ca_rel": self.Ca_rel_init, "Ca_up": self.Ca_up_init,
+                             "Cai": self.Cai_init, "Ki": self.Ki_init, "d": self.d_init,
+                             "f": self.f_init, "f_Ca": self.f_Ca_init, "h": self.h_init,
+                             "j": self.j_init, "m": self.m_init, "oa": self.oa_init,
+                             "oi": self.oi_init, "u": self.u_init, "ua": self.ua_init,
+                             "ui": self.ui_init, "v": self.v_init, "w": self.w_init,
+                             "xr": self.xr_init, "xs": self.xs_init}
+        self.state_variables = list(self.state_values.keys())[1:]     # all but V
 
 
     def interpolate(self, X, table, mn: float, mx: float, res: float, step: float, mx_idx: int):
@@ -342,30 +350,34 @@ class CourtemancheRamirezNattel:
 
         self.fn_tab = fn_tab
 
+    def calcium(self):
+        """Cytosolic calcium at the current step (uM), read by a contraction model."""
+        return self.Cai
+
     def initialize(self, n_nodes: int):
         self.construct_tables()
         
-        V = torch.full((n_nodes,), self.V_init, device=self.device, dtype=self.dtype)
+        V = torch.full((n_nodes,), self.state_values["V"], device=self.device, dtype=self.dtype)
 
-        self.Ca_rel = torch.full((n_nodes,), self.Ca_rel_init, device=self.device, dtype=self.dtype)
-        self.Ca_up = torch.full((n_nodes,), self.Ca_up_init, device=self.device, dtype=self.dtype)
-        self.Cai = torch.full((n_nodes,), self.Cai_init, device=self.device, dtype=self.dtype)
-        self.Ki = torch.full((n_nodes,), self.Ki_init, device=self.device, dtype=self.dtype)
-        self.d = torch.full((n_nodes,), self.d_init, device=self.device, dtype=self.dtype)
-        self.f = torch.full((n_nodes,), self.f_init, device=self.device, dtype=self.dtype)
-        self.f_Ca = torch.full((n_nodes,), self.f_Ca_init, device=self.device, dtype=self.dtype)
-        self.h = torch.full((n_nodes,), self.h_init, device=self.device, dtype=self.dtype)
-        self.j = torch.full((n_nodes,), self.j_init, device=self.device, dtype=self.dtype)
-        self.m = torch.full((n_nodes,), self.m_init, device=self.device, dtype=self.dtype)
-        self.oa = torch.full((n_nodes,), self.oa_init, device=self.device, dtype=self.dtype)
-        self.oi = torch.full((n_nodes,), self.oi_init, device=self.device, dtype=self.dtype)
-        self.u = torch.full((n_nodes,), self.u_init, device=self.device, dtype=self.dtype)
-        self.ua = torch.full((n_nodes,), self.ua_init, device=self.device, dtype=self.dtype)
-        self.ui = torch.full((n_nodes,), self.ui_init, device=self.device, dtype=self.dtype)
-        self.v = torch.full((n_nodes,), self.v_init, device=self.device, dtype=self.dtype)
-        self.w = torch.full((n_nodes,), self.w_init, device=self.device, dtype=self.dtype)
-        self.xr = torch.full((n_nodes,), self.xr_init, device=self.device, dtype=self.dtype)
-        self.xs = torch.full((n_nodes,), self.xs_init, device=self.device, dtype=self.dtype)
+        self.Ca_rel = torch.full((n_nodes,), self.state_values["Ca_rel"], device=self.device, dtype=self.dtype)
+        self.Ca_up = torch.full((n_nodes,), self.state_values["Ca_up"], device=self.device, dtype=self.dtype)
+        self.Cai = torch.full((n_nodes,), self.state_values["Cai"], device=self.device, dtype=self.dtype)
+        self.Ki = torch.full((n_nodes,), self.state_values["Ki"], device=self.device, dtype=self.dtype)
+        self.d = torch.full((n_nodes,), self.state_values["d"], device=self.device, dtype=self.dtype)
+        self.f = torch.full((n_nodes,), self.state_values["f"], device=self.device, dtype=self.dtype)
+        self.f_Ca = torch.full((n_nodes,), self.state_values["f_Ca"], device=self.device, dtype=self.dtype)
+        self.h = torch.full((n_nodes,), self.state_values["h"], device=self.device, dtype=self.dtype)
+        self.j = torch.full((n_nodes,), self.state_values["j"], device=self.device, dtype=self.dtype)
+        self.m = torch.full((n_nodes,), self.state_values["m"], device=self.device, dtype=self.dtype)
+        self.oa = torch.full((n_nodes,), self.state_values["oa"], device=self.device, dtype=self.dtype)
+        self.oi = torch.full((n_nodes,), self.state_values["oi"], device=self.device, dtype=self.dtype)
+        self.u = torch.full((n_nodes,), self.state_values["u"], device=self.device, dtype=self.dtype)
+        self.ua = torch.full((n_nodes,), self.state_values["ua"], device=self.device, dtype=self.dtype)
+        self.ui = torch.full((n_nodes,), self.state_values["ui"], device=self.device, dtype=self.dtype)
+        self.v = torch.full((n_nodes,), self.state_values["v"], device=self.device, dtype=self.dtype)
+        self.w = torch.full((n_nodes,), self.state_values["w"], device=self.device, dtype=self.dtype)
+        self.xr = torch.full((n_nodes,), self.state_values["xr"], device=self.device, dtype=self.dtype)
+        self.xs = torch.full((n_nodes,), self.state_values["xs"], device=self.device, dtype=self.dtype)
 
         return V
 
@@ -374,7 +386,7 @@ class CourtemancheRamirezNattel:
         V_row = self.interpolate(V, self.V_tab, self.V_T_mn, self.V_T_mx, self.V_T_res, self.V_T_step, self.V_T_mx_idx)
         Cai_row = self.interpolate(self.Cai, self.Cai_tab, self.Cai_T_mn, self.Cai_T_mx, self.Cai_T_res, self.Cai_T_step, self.Cai_T_mx_idx)
 
-        # Compute storevars and external modvars
+        # Ionic currents and Iion
         E_K = (((self.R*self.T)/self.F)*(torch.log((self.Ko/self.Ki))))
         ICaL = (((V_row[:, self.vrow_29_idx]*self.d)*self.f)*self.f_Ca)
         IKACh = (((self.GACh*(10.0/(1.0+(9.13652/(pow(self.ACh,0.477811))))))*(0.0517+(0.4516/(1.0+(torch.exp(((V+59.53)/17.18))))))) * (V - E_K))
@@ -393,7 +405,7 @@ class CourtemancheRamirezNattel:
         Ito = ((((vrow_13*self.oa)*self.oa)*self.oa)*self.oi)
         Iion = INa+IK1+Ito+IKur+IKr+IKs+ICaL+IpCa+INaCa+V_row[:, self.IbNa_idx]+V_row[:, self.INaK_idx]+IKACh
 
-        # Complete Forward Euler Update
+        # Forward Euler update
         Itr = ((self.factorGtr * (self.Ca_up - self.Ca_rel)) / self.tau_tr)
         Irel = ((((((self.factorGrel*self.u)*self.u)*self.v)*self.k_rel)*self.w)*(self.Ca_rel-(Cai_row[:, self.conCa_idx])))
         dIups = (Cai_row[:, self.carow_1_idx] - ((self.maxIup / self.maxCaup) * self.Ca_up))
@@ -407,7 +419,7 @@ class CourtemancheRamirezNattel:
         self.Cai = self.Cai+diff_Cai*self.dt
         self.Ki = self.Ki+diff_Ki*self.dt
 
-        # Complete Rush Larsen Update
+        # Rush-Larsen update of the gating variables
         fn = ((self.C_Fn1*Irel) - (self.C_Fn2 * (ICaL - (0.4 * INaCa))))
         fn_row = self.interpolate(fn, self.fn_tab, self.fn_T_mn, self.fn_T_mx, self.fn_T_res, self.fn_T_step, self.fn_T_mx_idx)
 

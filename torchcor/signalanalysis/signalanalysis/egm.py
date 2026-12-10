@@ -14,52 +14,46 @@ from signalanalysis import tools
 
 
 class Egm(general.Signal):
-    """Base class for EGM data, inheriting from :class:`signalanalysis.signalanalysis.general.Signal`
+    """EGM data (unipolar and optional bipolar), a :class:`~torchcor.signalanalysis.signalanalysis.general.Signal`
+    subclass
 
     See Also
     --------
-    :py:class:`signalanalysis.signalanalysis.general.Signal`
+    :py:class:`torchcor.signalanalysis.signalanalysis.general.Signal`
 
     Methods
     -------
-    read(folder)
-        Extract data from unipolar and bipolar DxL files
-    get_n_beats()
-        Supersedes generalised method to calculate n_beats
-    get_at
-        Calculates the activation time of the EGM
+    read(data_location_uni, data_location_bi=None, drop_empty_rows=True)
+        Read unipolar and bipolar data from .csv files
+    get_peaks(), get_beats()
+        Per-signal peak and beat detection, overriding the RMS-based methods of Signal
+    get_at(), get_rt(), get_ari(), get_qrsd()
+        Calculate the activation time, repolarisation time, activation-repolarisation interval and QRS duration
     """
 
     def __init__(self,
                  data_location_uni: str,
                  data_location_bi: str = None,
                  **kwargs):
-        """Sub-method for __init___
-
-        Will initialise a EGM signal class
-
-        TODO: Fix the self.data reference problem (see
-        https://stackoverflow.com/questions/6057130/python-deleting-a-class-attribute-in-a-subclass)
+        """Read the EGM data and, if requested, call `apply_filter`; beats are not detected here
 
         See Also
         --------
-        :py:meth:`signalanalysis.signalanalysis.general.Signal.__init__ : Base __init__ method
-        :py:meth:`signalanalysis.signalanalysis.general.Signal.apply_filter` : Filtering method
-        :py:meth:`signalanalysis.signalanalysis.general.Signal.get_n_beats` : Beat calculation method
+        :py:meth:`torchcor.signalanalysis.signalanalysis.general.Signal.__init__` : Base __init__ method
+        :py:meth:`torchcor.signalanalysis.signalanalysis.general.Signal.apply_filter` : Filtering method
+        :py:meth:`torchcor.signalanalysis.signalanalysis.egm.Egm.get_beats` : Beat calculation method
 
         Notes
         -----
-        This used to break the `Liskov substitution principle
-        <https://en.wikipedia.org/wiki/Liskov_substitution_principle>`_, removing the single `data` attribute to be
-        replaced by `data_uni` and `data_bi`, but now instead (aims to) just point the `.data` attribute to the
-        `.data_uni` attribute
+        The data are held in `data_uni` and `data_bi`; `data` is set to `data_uni` after reading, so that methods of
+        Signal operate on the unipolar data. `apply_filter` is called before that assignment, so it acts on the empty
+        `data` frame created by Signal.__init__, not on `data_uni`.
         """
         super(Egm, self).__init__(**kwargs)
 
         self.t_peaks = pd.DataFrame(dtype=float)
         self.n_beats = pd.Series(dtype=int)
 
-        # delattr(self, 'data')
         self.data_uni = pd.DataFrame(dtype=float)
         self.data_bi = pd.DataFrame(dtype=float)
 
@@ -80,30 +74,31 @@ class Egm(general.Signal):
         if self.filter is not None:
             self.apply_filter(**kwargs)
         self.data = self.data_uni
-        # self.get_beats(**kwargs)
 
     def read(self,
              data_location_uni: str,
              data_location_bi: Optional[str] = None,
              drop_empty_rows: bool = True,
              **kwargs):
-        """ Read the DxL data for unipolar and bipolar data for EGMs
-
-        TODO: Add functionality to read directly from folders, rather than .csv from Matlab
+        """ Read unipolar and (optionally) bipolar EGM data; only .csv files are supported
 
         Parameters
         ----------
         data_location_uni : str
-            Location of unipolar data. Currently only coded to deal with a saved .csv file
+            Location of unipolar data (.csv file)
         data_location_bi : str, optional
-            Location of bipolar data. Currently only coded to deal with a saved .csv file. Doesn't need to be passed,
-            default=None
+            Location of bipolar data (.csv file), default=None
         drop_empty_rows : bool, optional
-            Whether to drop empty data rows from the data, default=True
+            Whether to drop signals (columns) that are zero throughout, default=True
+
+        Other Parameters
+        ----------------
+        frequency : float
+            Sampling frequency (Hz), passed to read_from_csv
 
         See Also
         --------
-        :py:meth:`signalanalysis.signalanalysis.egm.Egm.read_from_csv` : Method to read data from Matlab csv
+        :py:meth:`torchcor.signalanalysis.signalanalysis.egm.Egm.read_from_csv` : Method to read data from csv
         """
 
         if data_location_uni.endswith('.csv'):
@@ -114,10 +109,7 @@ class Egm(general.Signal):
             raise IOError("Not coded for this type of input")
 
         if drop_empty_rows:
-            # PyCharm highlights an error below (bool doesn't have a .all() method), but I'll be damned if I can
-            # figure out how to fix it - the below option replaces *all* 0.00 values, so will put NaN in an otherwise
-            # normal trace where it happens to reach 0.00, which is not what we want.
-            # self.data_uni = (self.data_uni.where(self.data_uni != 0, axis=0)).dropna(axis=1, how='all')
+            # Drop signals that are zero throughout
             self.data_uni = self.data_uni.loc[:, ~(self.data_uni == 0).all(axis=0)]
             if not self.data_bi.empty:
                 self.data_bi = self.data_bi.loc[:, ~(self.data_bi == 0).all(axis=0)]
@@ -129,7 +121,7 @@ class Egm(general.Signal):
                       data_location_uni: str,
                       data_location_bi: Optional[str],
                       frequency: float):
-        """ Read EGM data that has been saved from Matlab
+        """ Read EGM data from .csv files (no header), building a time index in ms
 
         Parameters
         ----------
@@ -142,9 +134,7 @@ class Egm(general.Signal):
 
         Notes
         -----
-        It is not technically required to pass the bipolar data, but it is presented here as a required keyword to
-        preserve the usage of calling as `read_from_csv(unipolar, bipolar, frequency)`, rather than breaking the data
-        files arguments up or requiring keywords.
+        `data_location_bi` is a required positional argument but may be None.
 
         The .csv file should be saved with column representing an individual EGM trace, and each row representing a
         single instance in time, i.e.
@@ -154,9 +144,6 @@ class Egm(general.Signal):
             egm1(t2), egm2(t2), egm3(t2), ...
             ...
             egm1(tn), egm2(tn), egm3(tn)
-
-        Historically, `frequency` has been set to 2034.5 Hz for the importprecision data, an example of which is
-        can be accessed via ``signalanalysis.data.datafiles.EGM_UNIPOLAR`` and ``signalanalysis.data.datafiles.EGM_BIPOLAR``.
         """
 
         self.data_uni = pd.read_csv(data_location_uni, header=None)
@@ -180,14 +167,17 @@ class Egm(general.Signal):
                   min_separation: float = 200,
                   plot: bool = False,
                   **kwargs):
-        """ Supermethod for get_peaks for EGM data, using the squared bipolar signal rather than RMS data
+        """ Find the peaks of each signal separately, in the squared bipolar signal (|unipolar| if there are no bipolar
+        data) rather than in the RMS signal
+
+        Peaks must exceed `threshold` times the maximum of their signal and be at least `min_separation` ms apart.
+        The number of peaks differs between signals; `t_peaks` is padded with NaN.
 
         See also
         --------
-        :py:meth:`signalanalysis.signalanalysis.egm.Egm.plot_signal` : Method to plot the calculated AT
+        :py:meth:`torchcor.signalanalysis.signalplot.egm.plot_signal` : Function used to plot the peaks
         """
         if self.data_bi.empty:
-            # super(Egm, self).get_peaks()
             egm_bi_square = np.abs(self.data_uni)
         else:
             egm_bi_square = np.square(self.data_bi)
@@ -226,14 +216,13 @@ class Egm(general.Signal):
                   **kwargs):
         """ Detects beats in individual EGM signals
 
-        TODO: Replace this with method based on finding AT and RT, then adding buffer round those values
-
-        Supermethod for EGM beat detection, due to the fact that EGM beats are detected on a per signal basis
-        rather than  a universal basis (RMS method)
+        Overrides the base method: each signal is split around its own peaks rather than around the peaks of the
+        common RMS signal. The beats are stored in `beats_uni` and `beats_bi` (dicts keyed by signal) and the window
+        limits in `beat_start` and `beat_end`.
 
         See also
         --------
-        :py:meth:`signalanalysis.signalanalysis.general.Signal.get_beats` : Base method
+        :py:meth:`torchcor.signalanalysis.signalanalysis.general.Signal.get_beats` : Base method
         """
         if self.t_peaks.empty:
             self.get_peaks(**kwargs)
@@ -255,9 +244,8 @@ class Egm(general.Signal):
                 self.beats_bi[key] = [self.data_bi.loc[:, key]]
                 continue
 
-            # Calculate series of cycle length values, before then using this to estimate the start and end times of
-            # each beat. The offset from the previous peak will be assumed at 0.4*BCL, while the offset from the
-            # following peak will be 0.1*BCL (both with a minimum value of 30ms)
+            # Use the cycle lengths between peaks to set the start and end times of each beat. By default a beat
+            # starts 0.6*BCL after the previous peak and ends 0.1*BCL before the following peak (both at least 30ms)
 
             if offset_start is None:
                 offset_start_list = [max(0.6 * bcl, 30) for bcl in bcls[:n_beats-1]]
@@ -321,8 +309,9 @@ class Egm(general.Signal):
                    i_plot: Optional[int] = None,
                    **kwargs):
         """
-        ..deprecated::
-            Need to move this to signalanalysis.signalplot.egm (if this even works!)
+        Plot the unipolar and bipolar data of one signal with its peaks and beat windows
+
+        `i_plot` selects the signal; if None, a random signal with at least one beat is chosen.
         """
 
         # Calculate beats (if not done already)
@@ -379,13 +368,12 @@ class Egm(general.Signal):
                unipolar_delay: float = 50,
                plot: bool = False,
                **kwargs):
-        """ Calculates the activation time for a given beat of EGM data
+        """ Calculates the activation time of every beat of every EGM signal
 
-        Will calculate the activation times for an EGM signal, based on finding the peaks in the squared bipolar
-        trace, then finding the maximum downslope in the unipolar signal within a specified window of time around
-        those peaks. Note that, if bipolar data are not present, then the squared unipolar signal will be used,
-        which will invariably find the pacing artefact. As such, when unipolar peaks are used, a 'delay' will be
-        applied to the window to avoid the pacing artefact.
+        The activation time is the time of maximum downslope of the unipolar signal within a window around each
+        peak found by :meth:`get_peaks` (squared bipolar signal). Without bipolar data, the peaks of |unipolar| are
+        used, which may coincide with the pacing artefact, so the window is delayed by `unipolar_delay`. The
+        minimum dV/dt at each activation time is stored in `self.dvdt`.
 
         Parameters
         ----------
@@ -401,8 +389,8 @@ class Egm(general.Signal):
 
         See also
         --------
-        :py:meth:`signalanalysis.signalanalysis.egm.Egm.get_peaks` : Method to calculate peaks
-        :py:meth:`signalanalysis.signalanalysis.egm.Egm.plot_signal` : Method to plot the signal
+        :py:meth:`torchcor.signalanalysis.signalanalysis.egm.Egm.get_peaks` : Method to calculate peaks
+        :py:meth:`torchcor.signalanalysis.signalplot.egm.plot_signal` : Function to plot the signal
         """
 
         if self.t_peaks.empty:
@@ -419,7 +407,7 @@ class Egm(general.Signal):
         window_end = self.return_to_index(self.t_peaks.add(at_window).add(unipolar_delay))
 
         self.at = self.t_peaks.copy()
-        # Current brute force method
+        # Loop over every signal and beat
         from tqdm import tqdm
         for key in tqdm(window_start, desc='Finding AT...', total=len(window_start.columns)):
             for i_row, _ in window_start[key].iteritems():
@@ -444,14 +432,12 @@ class Egm(general.Signal):
         Calculates the repolarisation time of an action potential from the EGM, based on the Wyatt method of the
         maximum upslope of the T-wave
 
-        TODO: try to improve on the current brute force method used to find the point of RT
-
         Parameters
         ----------
         lower_window_limit : float, optional
-            Minimum time after the AT to have passed before repolarisation can potentially happen, default=150ms
+            Minimum time after the AT to have passed before repolarisation can potentially happen, default=140ms
         plot : bool, optional
-            Whether to plot a random signal example of the ATs found, default=False
+            Whether to plot a random signal example of the RTs found, default=False
 
         Returns
         -------
@@ -508,7 +494,7 @@ class Egm(general.Signal):
         window_end[window_end > window_end_max] = window_end_max
         window_end = self.return_to_index(window_end)
 
-        # Brute force method!
+        # Search every signal and beat in turn
         egm_uni_grad = pd.DataFrame(np.gradient(self.data_uni, axis=0),
                                     index=self.data_uni.index,
                                     columns=self.data_uni.columns)
@@ -567,8 +553,8 @@ class Egm(general.Signal):
                         uni_peak = self.data_uni.loc[t_start:t_end, key].max()
                         uni_end_diff = abs(uni_end-uni_peak)
 
-                # If it is impossible to narrow the search window as above and find a positive peak for the T-wave,
-                # set the window to the original values and assume that the T-wave is negative
+                # If the window cannot be narrowed as above, or contains no positive gradient, assume a negative T-wave
+                # and take its minimum; both t_start and t_end are reset to the original window start
                 if window_error or not (egm_uni_grad.loc[t_start:t_end, key] > 0).any():
                     t_start = window_start.loc[i_row, key]
                     t_end = window_start.loc[i_row, key]
@@ -612,15 +598,11 @@ class Egm(general.Signal):
     def get_ari(self,
                 plot: bool = False,
                 **kwargs):
-        """Dummy function to calculate ARI
-
-        TODO: check that `plot` keyword is correctly over-ridden (if that is possible)
-
-        ARI is calculated as part of self.get_rt, so this module serves just as useful syntax.
+        """Calculate the ARI, by calling :meth:`get_rt` (with plot=False) if `self.ari` is empty
 
         See also
         --------
-        :py:meth:`signalanalysis.signalanalysis.egm.Egm.get_rt` : Actual method called
+        :py:meth:`torchcor.signalanalysis.signalanalysis.egm.Egm.get_rt` : Actual method called
         """
         if self.ari.empty:
             self.get_rt(plot=False, **kwargs)
@@ -637,8 +619,6 @@ class Egm(general.Signal):
                  **kwargs):
         """Calculates the QRS duration for EGM data
 
-        TODO: See if this can be improved beyond the current brute force method
-
         The start and end of the QRS complex is calculated as the duration for which the energy of the bipolar signal
         (defined as the bipolar signal squared) exceeds a threshold value. The 'window' over which to search for this
         complex is defined from the detected activation times, plus/minus specified values (`lower_window` and
@@ -652,17 +632,21 @@ class Egm(general.Signal):
         threshold : float, optional
             Fractional threshold of maximum energy used to define the start and end of the QRS complex, default=0.1
         plot : bool, optional
-            Whether or not to plot an example trace
+            Whether or not to plot an example trace, default=True
 
         Returns
         -------
         self.qrs_duration : pd.DataFrame
             QRS durations for each signal
 
+        Notes
+        -----
+        Window values below 0.5 are taken to be in seconds and converted to milliseconds.
+
         See also
         --------
-        :py:meth:`signalanalysis.signalanalysis.egm.Egm.get_at` : Method used to calculate AT, that uses this method implicitly
-        :py:meth:`signalanalysis.signalplot.egm.plot_signal` : Plotting function, with options that can be passed in **kwargs
+        :py:meth:`torchcor.signalanalysis.signalanalysis.egm.Egm.get_at` : Called to calculate the AT if not yet done
+        :py:meth:`torchcor.signalanalysis.signalplot.egm.plot_signal` : Plotting function, options passed in **kwargs
         """
 
         if self.data_bi.empty:
@@ -709,9 +693,8 @@ class Egm(general.Signal):
                        dvdt_rescale: bool = False):
         """Return dV/dt values at specified time points
 
-        TODO: Write this function, if useful - currently simpler to just calculate dV/dt for AT directly in method
-
-        Will return the value of dV/dt at specified time points.
+        Not implemented: aligns `time_points` to the time index and returns None. The dV/dt at the activation time
+        is stored in `self.dvdt` by :meth:`get_at`.
 
         Parameters
         ----------
@@ -726,14 +709,9 @@ class Egm(general.Signal):
             the values relative cover the entire new range, i.e. an EGM from [0, 10] will rescale to [-1,
             1]. This will not affect any other part of the calculations, default=false
 
-        Returns
-        -------
-        self.dvdt : pd.DataFrame
-            dV/dt values for each point of the AT
-
         See also
         --------
-        :py:meth:`signalanalysis.signalanalysis.egm.Egm.get_at` : Method used to calculate AT, that uses this method implicitly
+        :py:meth:`torchcor.signalanalysis.signalanalysis.egm.Egm.get_at` : Stores dV/dt at the activation times
         """
 
         time_points = self.return_to_index(time_points)

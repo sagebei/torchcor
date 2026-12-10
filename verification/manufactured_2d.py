@@ -20,6 +20,8 @@ import time
 import math
 from torchcor.core.boundary import apply_dirichlet_boundary_conditions
 
+# Manufactured solution w = exp(-k t) cos(omega_1 x + omega_2 y - lbda t) of
+# dw/dt = laplace(w) + r, and the source term r it requires.
 def compute_w(t, vertices, k=2, omega_1=2 * math.pi, omega_2=math.pi, lbda=math.pi/4):
     a = omega_1 * vertices[:, 0] + omega_2 * vertices[:, 1] - lbda * t
     return math.exp(-k * t) * torch.cos(a)
@@ -52,8 +54,8 @@ class Monodomain:
 
         self.material_config = None
 
-        self.Chi = 1  # mm
-        self.Cm = 1  # uFmm
+        self.Chi = 1
+        self.Cm = 1
         self.theta = 1
         self.K = None
         self.M = None
@@ -71,7 +73,7 @@ class Monodomain:
         y = np.linspace(0, L, self.Ny)
         X, Y = np.meshgrid(x, y)
 
-        # Flatten the X, Y, Z arrays for input to Delaunay
+        # Flatten the X, Y grids into the (N, 2) points passed to Delaunay
         vertices = np.vstack([X.flatten(), Y.flatten()]).T
 
         self.triangles = torch.from_numpy(Delaunay(vertices).simplices).to(dtype=torch.long, device=device)
@@ -137,7 +139,7 @@ class Monodomain:
             b = u * self.Cm - self.dt * Iion
             b = self.M @ b * self.Chi
             b -= (1 - self.theta) * self.K @ u * dt
-            # boundary condition
+            # Dirichlet boundary values from the exact solution
             b[self.dirichlet_boundary_nodes] = w[self.dirichlet_boundary_nodes]
             
             u, n_iter = cg.solve(b, a_tol=a_tol, r_tol=r_tol, max_iter=max_iter)
@@ -151,27 +153,8 @@ class Monodomain:
             total_diff += torch.norm(u - w, p=2) ** 2
             total_ref += torch.norm(w, p=2) ** 2
 
-            # diff_list.append([t, diff.item()])
         final_diff = torch.sqrt(total_diff) / torch.sqrt(total_ref)
         print(f"dt={self.dt}", f"dx={1/self.Nx}", final_diff.item())
-
-        # print(f"total iterations: {n_total_iter}")
-        # fig, ax = plt.subplots(figsize=(6, 4))
-        # diff_list = np.array(diff_list)    
-        # plt.plot(diff_list[:, 0][:-200], diff_list[:, 1][:-200])
-
-        # plt.xlabel("Time (ms)", fontsize=14, fontname='Times New Roman')
-        # plt.ylabel("Relative norm difference", fontsize=14, fontname='Times New Roman')
-        
-        # x_space = np.linspace(0, 30, 5).tolist()
-        # plt.xticks(x_space)
-        # y_space = np.linspace(0, 0.006, 4).tolist()
-        # plt.yticks(y_space)
-        
-        # # plt.legend()
-        # plt.grid(True, linestyle="--", alpha=0.5)
-        # plt.tight_layout()
-        # plt.savefig("maufactured.pdf", format="pdf")
 
 if __name__ == "__main__":
     for dt in [1/20, 1/40, 1/80, 1/160, 1/320]:

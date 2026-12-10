@@ -151,7 +151,7 @@ class TenTusscherPanfilov:
         self.V_tab = torch.tensor([1.0])
         self.VEk_tab = torch.tensor([1.0])
 
-        # 22 states variables
+        # 22 state variables
         self.GCaL = torch.tensor([self.GCaL_init])
         self.GKr = torch.tensor([self.GKr_init])
         self.GKs = torch.tensor([self.GKs_init])
@@ -325,7 +325,6 @@ class TenTusscherPanfilov:
         self.CaSR = torch.full((n_nodes,), self.CaSR_init, device=self.device, dtype=self.dtype)
         self.CaSS = torch.full((n_nodes,), self.CaSS_init, device=self.device, dtype=self.dtype)
         self.Cai = torch.full((n_nodes,), self.Cai_init, device=self.device, dtype=self.dtype)
-        # self.Cai *= 1e3
         self.F = torch.full((n_nodes,), self.F_init, device=self.device, dtype=self.dtype)
         self.F2 = torch.full((n_nodes,), self.F2_init, device=self.device, dtype=self.dtype)
         self.FCaSS = torch.full((n_nodes,), self.FCaSS_init, device=self.device, dtype=self.dtype)
@@ -340,13 +339,11 @@ class TenTusscherPanfilov:
         self.Xr1 = torch.full((n_nodes,), self.Xr1_init, device=self.device, dtype=self.dtype)
         self.Xr2 = torch.full((n_nodes,), self.Xr2_init, device=self.device, dtype=self.dtype)
         self.Xs = torch.full((n_nodes,), self.Xs_init, device=self.device, dtype=self.dtype)
-        self.D = torch.full((n_nodes,), self.d_init, device=self.device, dtype=self.dtype)   # (1./(1.+(torch.exp((((-8.+self.D_CaL_off)-(V))/7.5)))))
+        self.D = torch.full((n_nodes,), self.d_init, device=self.device, dtype=self.dtype)
 
         return V
 
     def differentiate(self, V):
-        # self.Cai *= 1e-3
-
         # Define the constants that depend on the parameters.
         RTONF = ((self.Rconst*self.T)/self.Fconst)
         inverseVcF = (1./(self.Vc*self.Fconst))
@@ -384,7 +381,7 @@ class TenTusscherPanfilov:
         IK1 = ((self.GK1*VEk_row[:, self.rec_iK1_idx])*(V-(Ek)))
         Iion = (((((((((((IKr+IKs)+IK1)+Ito)+INa)+IbNa)+ICaL)+IbCa)+INaK)+INaCa)+IpCa)+IpK)
 
-        # Complete Forward Euler Update
+        # Forward Euler update of the concentrations and R_
         Ileak = (self.Vleak*(self.CaSR-(self.Cai)))
         Iup = (self.Vmaxup/(1.+((self.Kup*self.Kup)/(self.Cai*self.Cai))))
         Ixfer = (self.Vxfer*(self.CaSS-(self.Cai)))
@@ -406,7 +403,7 @@ class TenTusscherPanfilov:
         self.R_ = self.R_+diff_R_*self.dt
     
     
-        # Complete Rush Larsen Update
+        # Rush-Larsen update of the gates
         FCaSS_rush_larsen_B = CaSS_row[:, self.FCaSS_rush_larsen_B_idx]
         R_rush_larsen_B = V_row[:, self.R_rush_larsen_B_idx]
         S_rush_larsen_B = V_row[:, self.S_rush_larsen_B_idx]
@@ -443,8 +440,6 @@ class TenTusscherPanfilov:
         self.Xr1 = Xr1_rush_larsen_A+Xr1_rush_larsen_B*self.Xr1
         self.Xr2 = Xr2_rush_larsen_A+Xr2_rush_larsen_B*self.Xr2
         self.Xs = Xs_rush_larsen_A+Xs_rush_larsen_B*self.Xs
-
-        # self.Cai *= 1e3
 
         return -Iion
 

@@ -17,7 +17,7 @@
 # under the License.
 #
 """
-Provides a class for IGB IO to/from python numpy arrays.
+Read and write IGB files as NumPy arrays.
 """
 
 import numpy as np
@@ -28,7 +28,7 @@ from .filelike import FileLikeMixin
 FORMFEED = b'\x0c'
 MAXLENGTH = 128*1024
 
-# Save original file open
+# Builtin open, saved because this module defines its own open()
 fopen = open
 
 class IGBFile(FileLikeMixin):
@@ -44,7 +44,8 @@ class IGBFile(FileLikeMixin):
         Args:
             filename: (str) the filename to open.
         Kwargs:
-            mode: (str, optional) <br>'r' for read mode (default) <br>'w' for write mode
+            mode: (str, optional) <br>'r' for read mode (default) <br>'w' for write mode; both open the file in
+                binary mode, other modes are passed through
         """
 
         # Make binary by default
@@ -121,7 +122,7 @@ class IGBFile(FileLikeMixin):
         self._fp.seek(0, 0)
         hdr_str = self._fp.read(hdr_len - 1)
 
-        # Python 3 compatibility
+        # Decode the header bytes
         hdr_str = hdr_str.decode('utf-8')
 
         # Clean newline characters
@@ -226,11 +227,12 @@ class IGBFile(FileLikeMixin):
         """
         Write a numpy array to the IGB file.
 
-        Some header fields are automatically determined from the numpy array.
-        Others must be specified as additional keyword arguments.
+        Defaults are set for x, y, z, t, type, facteur and zero (x from the
+        array size, t and type from `header`). Entries in `header` override
+        them and are added to the header, except systeme, which is always set
+        from the array byte order.
 
-        Not all IGB output formats are currently supported. For that reason,
-        the input numpy array data type must be single.
+        Only single-precision data are supported (type float, vec3f or vec9f).
 
         Args:
             data: (numpy.ndarray) The array to be written to the IGB file
@@ -309,7 +311,7 @@ class IGBFile(FileLikeMixin):
         # Additional characters needed to complete blocks
         extra_chars = blocks * 1024 - len(hdr_str)
 
-        # Add extra lines
+        # Pad with blank lines so that the header, including the form feed, fills whole 1024-byte blocks
         full_line_len = 72
         final_len = 3
         while extra_chars > (full_line_len + final_len):
@@ -358,7 +360,8 @@ def read(filename, reshape=True):
 
     Args:
         filename: (str) The filename to open
-        reshape: (bool) Reshape the data array. Default: True.<br>DOFs are stored in the lines, time in the columns.
+        reshape: (bool) Reshape the data array to shape (x, t). Default: True.<br>DOFs are stored in the lines,
+            time in the columns.
     Returns:
          data:   (numpy.ndarray) IGB data.
          header: (dict) Header information of IGB file.

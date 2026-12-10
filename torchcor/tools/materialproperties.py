@@ -1,8 +1,8 @@
 class MaterialProperties:
     """
-    Class MaterialProperties
-    This class collects all the material properties associated to nodes or elements
-    and implements some proxy functions to access the values
+    Collects material properties associated with nodes or elements (uniform,
+    per region, or per node/element), plus user-defined functions, and gives
+    access to their values.
     """
 
     def __init__(self):
@@ -18,15 +18,15 @@ class MaterialProperties:
     def remove_ud_function(self,fname : str):
         """
         remove_ud_function(fname) if function fname exists, it removes 
-        it from the the _ud_functions dict 
+        it from the _ud_functions dict 
         """
         self._ud_functions.pop(fname,None)
         if not self._ud_functions:
             self._ud_functions = None
 
     def execute_ud_func(self,fname : str,*kwargs):
-        """ executes the function with key fname, passing the arguments *kwargs
-        If the function does not exists, it returns None
+        """ executes the function with key fname, passing the positional arguments *kwargs.
+        If the function does not exist, it returns None
         """
         if fname in self._ud_functions.keys(): 
             return(self._ud_functions[fname](*kwargs))
@@ -38,7 +38,7 @@ class MaterialProperties:
         adds a material property associated to elements to 
         the element_properties dict.
         Inputs:
-           pname: the name of the property (e.g.: conductivity')
+           pname: the name of the property (e.g.: 'conductivity')
            ptype: the type of the property (possible values are: 'uniform', 'region', 'elem')
            pmap: the property mapping that associates to a region/element ID the property value
         """
@@ -54,7 +54,7 @@ class MaterialProperties:
         adds a material property associated to Nodes to 
         the nodal_properties dict.
         Inputs:
-           pname: the name of the property (e.g.: gNa')
+           pname: the name of the property (e.g.: 'gNa')
            ptype: the type of the property (possible values are: 'uniform','region', 'nodal')
            pmap: the property mapping that associates to a region/point ID the property value
         """
@@ -68,7 +68,7 @@ class MaterialProperties:
     def remove_element_property(self,pname : str):
         """
         remove_element_property(pname) if property pname exists, it removes 
-        it from the the element_properties dict 
+        it from the element_properties dict 
         """
         self._element_properties.pop(pname,None)
         if not self._element_properties:
@@ -77,7 +77,7 @@ class MaterialProperties:
     def remove_nodal_property(self,pname : str):
         """
         remove_nodal_property(pname) if property pname exists, it removes 
-        it from the the nodal_properties dict 
+        it from the nodal_properties dict 
         """
         self._nodal_properties.pop(pname,None)
         if not self._nodal_properties:
@@ -101,7 +101,7 @@ class MaterialProperties:
 
 
     def ElementProperty(self,pname : str,elemtype : str,elemID : int,regionID : int) -> float:
-        """"
+        """
         ElementProperty(pname,elemtype,elemID,regionID)
         returns the element property of an element/region
         Input:
@@ -109,7 +109,7 @@ class MaterialProperties:
             elemtype: the type of element (e.g. 'Trias'; used when properties
                       are assigned elementwise)
             elemID: the element ID (used when properties are assigned elementwise)
-            regionID: the element region ID (used when properties are assigned by region')
+            regionID: the element region ID (used when properties are assigned by region)
         Output:
             the value of property pname for the given input
         """
@@ -130,13 +130,13 @@ class MaterialProperties:
             raise
 
     def NodalProperty(self,pname : str, pointID : int,regionID: int)  -> float:
-        """"
+        """
         NodalProperty(pname,pointID,regionID)
         returns the nodal property of a node/region
         Input:
             pname: the name of the property (e.g.: 'gNa')
             pointID: the point ID (used when properties are assigned at each node)
-            regionID: the element region ID (used when properties are assigned by region')
+            regionID: the region ID (used when properties are assigned by region)
         Output:
             the value of property pname for the given input
         """

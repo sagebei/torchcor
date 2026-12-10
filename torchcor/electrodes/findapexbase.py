@@ -8,12 +8,10 @@ import numpy as np
 # Function to read uvc full pts file
 #########################################
 def read_uvcpts(basename=None, file_pts=None):
-    # Function to read in mesh from basename
+    # Reads <basename>.pts unless file_pts is given
 
     if file_pts is None:
         file_pts = glob.glob(basename + '.pts')
-        #if len(file_pts) > 1:
-         #   raise ValueError('Too many matching .pts files')
         if len(file_pts) == 0:
             raise ValueError('No matching .pts files')
         file_pts = file_pts[0]
@@ -29,13 +27,13 @@ def read_uvcpts(basename=None, file_pts=None):
 # Function to read individual mesh UVC coordinates
 #########################################
 def read_uvcCoord(dataFilename=None):
-    # Function to read in mesh from basename
+    # Reads one UVC coordinate per node from dataFilename
     
     if dataFilename is None:
         raise ValueError('No data to read')
         dataFilename = dataFilename[0]
     
-    # Read mesh files
+    # Read coordinates
     data = pd.read_csv(dataFilename, sep=' ', skiprows=0, header=None).values.squeeze()
     print("Successfully read {}".format(dataFilename))
 

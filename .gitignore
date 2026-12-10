@@ -2,6 +2,13 @@
 __pycache__/
 *.py[cod]
 *$py.class
+Edward/*
+Edward/
+
+*.pkl
+*.pickle
+*.h5
+*.xdmf
 
 # mesh files
 *.vtk
@@ -48,6 +55,17 @@ logs
 results/
 results
 results/*
+results_rep/
+
+# Simulation output: benchmark result directories and run logs, and the demos'
+# result directories.
+benchmark/opencarp/**/biv/
+benchmark/opencarp/**/biv_rep/
+benchmark/opencarp/**/out_CARP
+benchmark/opencarp/**/out_REP
+demo/biventricle_eikonal*/
+demo/eikonal_atrium*/
+demo/monodomain_*/
 
 # PyInstaller
 #  Usually these files are written by a python script from a template
@@ -187,3 +205,12 @@ cython_debug/
 #  option (not recommended) you can uncomment the following to ignore the entire idea folder.
 #.idea/
 .DS_Store
+
+# electromechanics demo output
+torchcor/electromechanics/tissue_output/
+
+# demo inputs, outputs and the paper, kept out of version control
+demo/em/Bei
+torchcor/paper/
+manuscript/
+.vscode/

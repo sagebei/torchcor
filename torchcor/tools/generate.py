@@ -33,14 +33,14 @@ def writevtk(polydata :vtk.vtkPolyData,filename : str,binary : bool = True):
     writer.Write()
 
 def getPointArrayNames(polydata : vtk.vtkPolyData) -> list[str]:
-    '''Extracts all the array names '''
+    '''Returns the names of all point data arrays'''
     arraylist=[]
     for iv in range(0,polydata.GetPointData().GetNumberOfArrays()):
         arraylist.append(polydata.GetPointData().GetArrayName(iv))
     return arraylist 
 
 def getCellArrayNames(polydata : vtk.vtkPolyData) -> list[str]:
-    '''Extracts all the array names '''
+    '''Returns the names of all cell data arrays'''
     arraylist=[]
     for iv in range(0,polydata.GetCellData().GetNumberOfArrays()):
         arraylist.append(polydata.GetCellData().GetArrayName(iv))
@@ -56,7 +56,7 @@ def add_PointData_array(polydata : vtk.vtkPolyData, arrayname : str, initval : f
     return(newarray)
 
 def add_CellData_array(polydata: vtk.vtkPolyData, arrayname: str, initval: float = 0.0) -> vtk.vtkDoubleArray:
-    ''' adds a new point data array to polydata with name arrayname '''
+    ''' adds a new cell data array to polydata with name arrayname '''
     newarray = vtk.vtkDoubleArray()
     newarray.SetName(arrayname)
     newarray.SetNumberOfTuples(polydata.GetNumberOfCells())
@@ -88,9 +88,8 @@ def add_CellData_array_numpy(name : str,polydata: vtk.vtkPolyData, numpyArray : 
     return(polydata.GetCellData().GetArray(name))
 
 
-## Note: using NT criterion (fibrosis for IIR>1.22):
-# Region 1 (normal tissue) is formed by IDs 1,2,3
-# Region 2 (fibrotic tissue) is formed by IDs 4,5,6
+# Region label from the image intensity ratio (IIR), NT criterion (fibrosis for IIR > 1.22):
+# labels 1, 2, 3 are normal tissue, labels 4, 5, 6 fibrotic tissue.
 def assign_region_label(IIRv: float) -> int:
     if (IIRv<=0.9):
         return(1)
@@ -138,10 +137,9 @@ def extract_mesh(polydata : vtk.vtkPolyData, extract_data: bool =True) -> dict[n
         UAC1    = vtk_to_numpy(polydata.GetPointData().GetArray('UAC1') )
         UAC2    = vtk_to_numpy(polydata.GetPointData().GetArray('UAC2'))
         IUAC    = np.logical_and(np.logical_and(UAC1>=0.5, UAC1<=0.7 ),np.logical_and(UAC2>=0.8, UAC2<=0.9 ))
-        #
+        # stimulus: nodes within p_radius of the centre of that UAC patch
         c0      = Pts[IUAC,:].mean(axis=0)
         IUAC    = np.linalg.norm(Pts-c0,axis=1)<=p_radius
-        #
         stim    = np.where(IUAC)[0].astype(int)
         mesh0['stim'] = stim
         if polydata.GetPointData().GetArray('inilats'):
@@ -156,12 +154,12 @@ def extract_mesh(polydata : vtk.vtkPolyData, extract_data: bool =True) -> dict[n
     
 ########################################################################################
 #######                                                                          #######
-#######                           CARP                                           #######
+#######                     .pts / .elem files                                   #######
 #######                                                                          #######
 ########################################################################################
 
 def write_carp_nodes(mesh0 : dict[np.ndarray], prefixname : str,convert : float= 1.0):
-    ''' writes the .pts file for carp meshes '''
+    ''' writes the .pts file of a mesh '''
     points = mesh0['Pts']
     with open('{0}.pts'.format(prefixname), 'w') as fp:
       fp.write('{0}\n'.format(points.shape[0]) )
@@ -170,7 +168,7 @@ def write_carp_nodes(mesh0 : dict[np.ndarray], prefixname : str,convert : float=
 
 
 def write_carp_triangles(mesh0 : dict[np.ndarray], prefixname : str):
-    ''' writes the .elem file for carp meshes '''
+    ''' writes the triangles of a mesh to the .elem file (last column: region ID) '''
     Tria   = mesh0['Tria']
     nCells = Tria.shape[0]
     with open('{0}.elem'.format(prefixname), 'w') as fe:
@@ -207,7 +205,8 @@ def write_carp_stimulus_sets(mesh0: dict[np.ndarray],stimfname):
 
 
 def write_carp_LATs(mesh0: dict[np.ndarray],latsfname):
-    ''' used to put a 0 LATs to all the cell to use prepacing'''
+    ''' writes <latsfname>_iniLATS.dat from mesh0['iniLATS'] when present, and
+    <latsfname>_iniLATS0.dat with a zero LAT at every node (for prepacing)'''
     if 'iniLATS' in mesh0.keys():
         iniLATS = mesh0['iniLATS']
         with open('{0}_iniLATS.dat'.format(latsfname),'w') as fp:
@@ -262,10 +261,8 @@ def compute_mesh_quality(polydata):
     else:
        qfilt.SetInputData(polydata)   
     qfilt.SetTriangleQualityMeasureToArea()
-    #qfilt.SaveCellQualityOn() #default
     qfilt.SaveCellQualityOff() #stores only final statistics
     qfilt.Update() #creates vtkDataSet
-    #quality = qfilt.GetOutput().GetCellData().GetArray("Quality")
     return(qfilt.GetOutput())
 
 def print_mesh_quality(polydata,reducedprint=False):
@@ -293,7 +290,7 @@ def print_mesh_quality(polydata,reducedprint=False):
 
 
 
-### clean the topolgy removing unused point/cells
+### clean the topology, removing unused points/cells
 def cleanpolydata(polydata):
     cleaner = vtk.vtkCleanPolyData()
     a=int(vtk.vtkVersion.GetVTKVersion()[0])
@@ -306,6 +303,8 @@ def cleanpolydata(polydata):
 
 
 def generate_PV_pacing_sites(polydata: vtk.vtkPolyData) -> vtk.vtkPolyData :
+    # Pacing sites 1-6 (LSPV, LIPV, RSPV, RIPV, LAA, roof): nodes within p_radius of
+    # the centre of a UAC patch (UAC1 range, UAC2 range given per site).
     # physical coordinates (in microns)
     Pts = vtk_to_numpy(polydata.GetPoints().GetData()).astype(np.float32)
     # UACs
@@ -317,25 +316,21 @@ def generate_PV_pacing_sites(polydata: vtk.vtkPolyData) -> vtk.vtkPolyData :
     I  = np.logical_and( np.logical_and((X>=0.86),(X<=0.88)  ), np.logical_and((Y>=0.65),(Y<=0.75) ) )
     c0 = Pts[I,:].mean(axis=0)
     PV_pacings[np.linalg.norm(Pts-c0,axis=1)<=p_radius] = 1.0
-    #PV_pacings[I] = 1.0
     
     # LIPV:  .85-.86    .25-.26
     I  = np.logical_and( np.logical_and((X>=0.85),(X<=0.86)  ), np.logical_and((Y>=0.25),(Y<=0.26) ) )
     c0 = Pts[I,:].mean(axis=0)
     PV_pacings[np.linalg.norm(Pts-c0,axis=1)<=p_radius] = 2.0
-    #PV_pacings[I] = 2.0
     
     # RSPV:  .05-.08    .60-.63
     I  = np.logical_and( np.logical_and((X>=0.05),(X<=0.08)  ), np.logical_and((Y>=0.60),(Y<=0.63) ) )
     c0 = Pts[I,:].mean(axis=0)
     PV_pacings[np.linalg.norm(Pts-c0,axis=1)<=p_radius] = 3.0
-    #PV_pacings[I] = 3.0
     
     # RIPV:  .12-.13    .25-.26
     I  = np.logical_and( np.logical_and((X>=0.12),(X<=0.13)  ), np.logical_and((Y>=0.25),(Y<=0.26) ) )
     c0 = Pts[I,:].mean(axis=0)
     PV_pacings[np.linalg.norm(Pts-c0,axis=1)<=p_radius] = 4.0
-    #PV_pacings[I] = 4.0
     
     # LAA:  .9-.91    .9 - .91
     I = np.logical_and( np.logical_and((X>=0.9),(X<=0.91)  ), np.logical_and((Y>=0.9),(Y<=0.91) ) )
@@ -421,8 +416,6 @@ def generate_spiral_initialisation(polydata: vtk.vtkPolyData) -> vtk.vtkPolyData
     return(polydata)
     
     
-# CAROLINE DATASET IS E.G.:
-#Sum: 1.87056e+08, Mean: 341.175, Stddev: 58.9917, Min: 3.70679, Max: 636.258
 
 def get_uac_iir(polydata):
     X   = vtk_to_numpy(polydata.GetPointData().GetArray('UAC1'))
@@ -444,9 +437,7 @@ def generate_simulation_data(filename,INPUTDIR,OUTDIR,CASEDIRNAME,refine=False):
     if not os.path.exists(outputdir):
         os.makedirs(outputdir)
     if refine:
-        #print('refining case {}'.format(CASEDIRNAME) )
-        surface = adaptiveSubdiv(surface,edgeLen=400)    # -------------------- 
-        #print('New mesh quality:',flush=True)
+        surface = adaptiveSubdiv(surface,edgeLen=400)
         print_mesh_quality(surface,reducedprint=True)
         print('----------------------------------',flush=True)
     surface = generate_spiral_initialisation(surface)
@@ -517,7 +508,7 @@ def classify_surface(mesh0,polydata):
     
 if __name__=='__main__':
     REFINEFLAG = True
-    BASEDIR  = "/data/Bei/" # os.getcwd() 
+    BASEDIR  = "/data/Bei/"
     INPUTDIR = os.path.join(BASEDIR,'5801337')
     if REFINEFLAG:
         OUTDIR   = os.path.join(BASEDIR,'meshes_refined')
@@ -542,7 +533,6 @@ if __name__=='__main__':
     for JCASE,(icase,CASENAME) in enumerate(case_map.items()):
         CASEDIRNAME = 'Case_{}'.format(icase)
         print('{}'.format(CASEDIRNAME),flush=True)
-        #generate_pacingsites_only(CASENAME,INPUTDIR,OUTDIR,CASEDIRNAME)
         generate_simulation_data(CASENAME,INPUTDIR,OUTDIR,CASEDIRNAME,refine=REFINEFLAG)
         surface_statistics = compute_surface_percentages(CASENAME,INPUTDIR)
         for JJ in range(6):

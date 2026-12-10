@@ -45,8 +45,8 @@ class Monodomain:
         self.material_config = None
 
         
-        self.Chi = 140  # mm
-        self.Cm = 0.01  # uFmm
+        self.Chi = 140  # mm^-1
+        self.Cm = 0.01  # uF/mm^2
         self.K = None
         self.M = None
         self.A = None
@@ -62,7 +62,7 @@ class Monodomain:
         width = 7    # mm
         height = 3   # mm
 
-        # Create the cube with tethrahedrals
+        # Mesh the 20 x 7 x 3 mm box with tetrahedra
         with pygmsh.geo.Geometry() as geom:
             geom.add_box(
                 x0=0, x1=length,  
@@ -175,7 +175,7 @@ class Monodomain:
             
             b = u * self.Cm + self.dt * du
 
-            # apply the stimulus for 2 mm
+            # apply the stimulus for the first 2 ms
             if ctime <= 2.0:
                 b += self.dt * stimulus / 100
 
@@ -205,25 +205,12 @@ if __name__ == "__main__":
     dtype = torch.float32
 
     ionic_model = TenTusscherPanfilov(cell_type="EPI", dt=dt, device=device, dtype=dtype)
-    ionic_model.V_init = -85.23
-    ionic_model.Xr1_init = 0.00621
-    ionic_model.Xr2_init = 0.4712
-    ionic_model.Xs_init = 0.0095
-    ionic_model.M_init = 0.00172
-    ionic_model.H_init = 0.7444
-    ionic_model.J_init = 0.7045
-    ionic_model.d_init = 3.373e-5
-    ionic_model.F_init = 0.7888
-    ionic_model.F2_init = 0.9755
-    ionic_model.FCaSS_init = 0.9953
-    ionic_model.S_init = 0.999998
-    ionic_model.R_init = 2.42e-8
-    ionic_model.Cai_init = 0.000126
-    ionic_model.CaSR_init = 3.64
-    ionic_model.CaSS_init = 0.00036
-    ionic_model.R__init = 0.9073
-    ionic_model.Nai_init = 8.064
-    ionic_model.Ki_init = 136.89
+    # the benchmark's initial state (Cai in uM, as the model integrates it)
+    ionic_model.state_values.update({"V": -85.23, "Xr1": 0.00621, "Xr2": 0.4712, "Xs": 0.0095,
+                                     "M": 0.00172, "H": 0.7444, "J": 0.7045, "D": 3.373e-5,
+                                     "F": 0.7888, "F2": 0.9755, "FCaSS": 0.9953, "S": 0.999998,
+                                     "R": 2.42e-8, "Cai": 0.126, "CaSR": 3.64, "CaSS": 0.00036,
+                                     "R_": 0.9073, "Nai": 8.064, "Ki": 136.89})
 
     il = 0.17 
     it = 0.019 

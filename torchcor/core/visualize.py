@@ -10,7 +10,7 @@ class GIF2D:
         # Convert frames to numpy if they are in a tensor format
         self.frames = frames.cpu().numpy() if isinstance(frames, torch.Tensor) else frames
         self.vertices = vertices.cpu().numpy() if isinstance(vertices, torch.Tensor) else vertices
-        self.triangles = triangles.cpu().numpy() if isinstance(triangles, torch.Tensor) else triangles  # Assuming triangles are already in the right format
+        self.triangles = triangles.cpu().numpy() if isinstance(triangles, torch.Tensor) else triangles
         self.dt = dt
         self.ts_per_frame = ts_per_frame
         self.nt = len(self.frames)
@@ -49,8 +49,7 @@ class GIF3DSurface:
         self.ts_per_frame = ts_per_frame
         self.nt = len(self.frames)
 
-        # Ensure that vertices are reshaped into a grid format (if they are structured)
-        # You may need to adjust this depending on the exact layout of your vertices
+        # Assumes the vertices form a structured square grid of sqrt(N) x sqrt(N) points
         self.X = self.vertices[:, 0].reshape((int(np.sqrt(len(vertices))), -1))  # Reshape X coordinates
         self.Y = self.vertices[:, 1].reshape((int(np.sqrt(len(vertices))), -1))  # Reshape Y coordinates
         self.Z = self.vertices[:, 2].reshape((int(np.sqrt(len(vertices))), -1))  # Reshape Z coordinates
@@ -102,7 +101,7 @@ class VTK2D:
         vertices_3d = np.hstack((self.vertices, np.zeros((self.vertices.shape[0], 1))))
         # Create the cells array in VTK format (triangular cells)
         cells = np.hstack((np.full((self.n_triangles, 1), 3, dtype=int), self.triangles)).flatten().astype(int)
-        # Cell type for triangles (5 represents triangles in VTK)
+        # VTK cell type 5 = triangle
         cell_type = np.full(self.n_triangles, 5, dtype=int)
         # Create the unstructured grid (it holds the triangles and vertices)
         grid = pv.UnstructuredGrid(cells, cell_type, vertices_3d)
@@ -125,7 +124,7 @@ class VTK3DSurface:
         color_values = color_values.cpu().numpy() if isinstance(color_values, torch.Tensor) else color_values 
         # Cells array indicating triangles (3 vertices per triangle)
         cells = np.hstack((np.full((self.n_triangles, 1), 3, dtype=int), self.triangles)).flatten().astype(int)
-        # Cell type for triangles
+        # VTK cell type 5 = triangle
         cell_type = np.full(self.n_triangles, 5, dtype=int)
         # Create the unstructured grid
         grid = pv.UnstructuredGrid(cells, cell_type, self.vertices)
@@ -147,14 +146,10 @@ class VTK3D:
         color_values = color_values.cpu().numpy() if isinstance(color_values, torch.Tensor) else color_values  
 
         cells = np.hstack((np.full((self.n_tetrahedrons, 1), 4, dtype=int), self.tetrahedrons)).flatten().astype(int)
-        cell_type = np.full(self.n_tetrahedrons, 10, dtype=int)
+        cell_type = np.full(self.n_tetrahedrons, 10, dtype=int)  # VTK cell type 10 = tetrahedron
         grid = pv.UnstructuredGrid(cells, cell_type, self.vertices)
         grid.point_data["colors"] = color_values
 
-        # Plot the mesh
-        # plotter = pv.Plotter()
-        # plotter.add_mesh(grid, scalars="colors", cmap="viridis", show_edges=True)
-        # plotter.show()
         file_path = Path(frame_path)
         file_path.parent.mkdir(parents=True, exist_ok=True)
         grid.save(frame_path)

@@ -16,23 +16,17 @@ import torchcor.electrodes.geometrical as geometrical
 
 def find_electrodes(outputBasename,basenameLVmesh,basenameLVuvc,outfolder):
     #############
-    ###This function is developed based on previous work:
-    # Monaci, S.et al, 2021. Automated localization of focal ventricular tachycardia from simulated implanted device electrograms: 
+    # Based on: Monaci, S. et al., 2021. Automated localization of focal ventricular tachycardia from simulated implanted device electrograms: 
     # A combined physics–AI approach. Frontiers in physiology, 12, p.682446. (10.3389/fphys.2021.682446)
     # To reuse, please also cite the above paper.
     
     #########################################
     # Loads in meshes and data
     ##########################################
-    # Output basename
-    #outputBasename = args.outputDir
-
-    # Reads in mesh files for meshin need of electrodes
-    #basenameLVmesh = args.source_msh
+    # Reads the points of the mesh that needs electrodes
     pts_LV = meshIO.read_pts(basename=basenameLVmesh, file_pts=None)
 
     # UVC data
-    #basenameLVuvc = args.uvcFolder
     Z_LV = meshUVC.read_uvcCoord(dataFilename=basenameLVuvc+'/COORDS_Z_LV.dat')
     RHO_LV = meshUVC.read_uvcCoord(dataFilename=basenameLVuvc+'/PHO_LV.dat')
     PHI_LV = meshUVC.read_uvcCoord(dataFilename=basenameLVuvc+'/PHI_LV.dat')
@@ -61,7 +55,7 @@ def find_electrodes(outputBasename,basenameLVmesh,basenameLVuvc,outfolder):
     # Defines long-axis of torso mesh
     longAxis_torso = (apexCoord_torso - baseCOG_torso)/np.linalg.norm(apexCoord_torso - baseCOG_torso)
 
-    # Defines location electrode set to be rotated
+    # Electrode set (V1-V6, RA, LA, RL, LL) in the reference torso, to be rotated
     electrodes = np.array([[181597.4, 26021.5, 239365.5], [247209.1, 28483.71, 235889.9], [264670.7, 20444.59, 216705.8], [298350.8, 21707.97, 194372.1], [352309.2, 59260.08, 197485.6],  [410969.3, 170271.5, 213359.9], [31442.08, 103554.3, 348098.3], [394487, 113244.6, 352806.7], [36385.63, 108196.8, 5591.906], [376849.6, 91936.8, 7179.315]])
 
     #########################################
@@ -136,14 +130,3 @@ def find_electrodes(outputBasename,basenameLVmesh,basenameLVuvc,outfolder):
     electrodes_r3_out = pd.DataFrame(electrodes_r3) 
     meshIO.write_pts(rotatedElectrodesFilename, electrodes_r3_out)
     meshIO.write_auxpts(rotatedElectrodesFilename, electrodes_r3_out)
-
-# electrode_data = {'V1': phie_data[pts_electrodes[0], :],
-#                       'V2': phie_data[pts_electrodes[1], :],
-#                       'V3': phie_data[pts_electrodes[2], :],
-#                       'V4': phie_data[pts_electrodes[3], :],
-#                       'V5': phie_data[pts_electrodes[4], :],
-#                       'V6': phie_data[pts_electrodes[5], :],
-#                       'RA': phie_data[pts_electrodes[6], :],
-#                       'LA': phie_data[pts_electrodes[7], :],                  
-#                       'RL': phie_data[pts_electrodes[8], :],
-#                       'LL': phie_data[pts_electrodes[9], :]}

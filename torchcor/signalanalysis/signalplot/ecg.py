@@ -4,8 +4,6 @@ from typing import Union, Optional, List, Tuple
 
 from torchcor.signalanalysis import tools
 
-# plt.style.use('seaborn')
-
 
 def plot(ecgs: Union[List[pd.DataFrame], pd.DataFrame],
          legend_ecg: Optional[List[str]] = None,
@@ -26,12 +24,12 @@ def plot(ecgs: Union[List[pd.DataFrame], pd.DataFrame],
     Parameters
     ----------
     ecgs : pd.DataFrame or list of pd.DataFrame
-        Dataframe or list of dataframes for ECG data, with keys corresponding to the trace name and index to the time
-        data
+        Dataframe or list of dataframes for ECG data, with columns corresponding to the trace name and index to the
+        time data
     legend_ecg : list of str, optional
         List of names for each given set of ECG data e.g. ['BCL=300ms', 'BCL=600ms'], default=None
     linewidths_ecg : float, optional
-        Width to use for plotting lines, default=3
+        Width to use for plotting lines, default=2
     limits : float or list of float or pd.DataFrame, optional
         Optional temporal limits (e.g. QRS limits) to add to ECG plots. Can add multiple limits, which will be
         plotted identically on all axes. If provided as a dataframe, will plot the limits on the relevant axis
@@ -44,14 +42,14 @@ def plot(ecgs: Union[List[pd.DataFrame], pd.DataFrame],
         window. Default is True
     colours_ecg : str or list of str or list of list/tuple of float, optional
         Colours to be used to plot ECG traces. Can provide as either string (e.g. 'b') or as RGB values (floats). Will
-        default to ca.get_plot_colours()
+        default to tools.plotting.get_plot_colours()
     linestyles_ecg : str or list, optional
-        Linestyles to be used to plot ECG traces. Will default to ca.get_plot_lines()
+        Linestyles to be used to plot ECG traces, default='-' (None gives tools.plotting.get_plot_lines())
     colours_limits : str or list of str or list of list/tuple of float, optional
         Colours to be used to plot limits. Can provide as either string (e.g. 'b') or as RGB values (floats). Will
-        default to ca.get_plot_colours()
+        default to tools.plotting.get_plot_colours()
     linestyles_limits : str or list, optional
-        Linestyles to be used to plot limits. Will default to ca.get_plot_lines()
+        Linestyles to be used to plot limits. Will default to tools.plotting.get_plot_lines()
     fig : optional
         If given, will plot data on existing figure window
     ax: optional
@@ -69,8 +67,11 @@ def plot(ecgs: Union[List[pd.DataFrame], pd.DataFrame],
     ------
     AssertionError
         Checks that various list lengths are the same
-    TypeError
-        If input argument is given in an unexpected format
+
+    Notes
+    -----
+    `legend_ecg`, `linewidths_ecg`, `colours_ecg` and `linestyles_ecg` are not applied to the ECG traces,
+    which use the matplotlib defaults. A legend is drawn if `legend_ecg` or `legend_limits` is given.
     """
 
     # Prepare axes and inputs

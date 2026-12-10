@@ -1,17 +1,15 @@
 import torch
-import torchcor as tc
 
-@torch.jit.script
 class AlievPanfilov:
     """
-    Correct PyTorch implementation of:
+    Aliev-Panfilov two-variable model:
       Rubin R. Aliev & Alexander V. Panfilov (1996)
       "A simple two-variable model of cardiac excitation"
       Chaos, Solitons & Fractals, 7(3), 293–301.
 
-    Implements:
-      Vm: dimensional membrane potential (mV)
-      V : recovery variable (dimensionless)
+    Variables:
+      Vm  : membrane potential (mV)
+      Vrec: recovery variable V (dimensionless)
 
       U = (Vm - vm_rest) / vm_norm
 
@@ -22,7 +20,7 @@ class AlievPanfilov:
     def __init__(
         self,
         dt: float,
-        device: torch.device=tc.get_device(), 
+        device: torch.device=torch.device("cpu"),
         dtype: torch.dtype=torch.float64
     ):
         self.name = "AlievPanfilov"
@@ -31,11 +29,11 @@ class AlievPanfilov:
         self.dtype = dtype
         
 
-        # ----- Model constants (from specification) -----
+        # ----- Normalisation constants -----
         self.t_norm  = 12.9
         self.vm_norm = 100.0
         self.vm_rest = -80.0
-        self.touAcm2 = 100.0 / 12.9    # conversion factor
+        self.touAcm2 = 100.0 / 12.9    # vm_norm / t_norm: scales the normalised current to mV/ms
 
         # Model parameters
         self.K = 8.0
@@ -44,15 +42,18 @@ class AlievPanfilov:
         self.mu1 = 0.2
         self.mu2 = 0.3
 
-        # State variables (vectors)
+        # State variable, one value per node after initialize()
         self.Vrec = torch.tensor(0.0, device=device, dtype=dtype)  # recovery variable
 
-        if not torch.jit.is_scripting():
-            self.differentiate = torch.compile(
-                self.differentiate,
-                fullgraph=True,
-                options={"triton.cudagraphs": False},
-            )
+        self.differentiate = torch.compile(
+            self.differentiate,
+            fullgraph=True,
+            options={"triton.cudagraphs": False},
+        )
+        # the initial membrane voltage and state variables, in the units the model
+        # integrates them in: initialize() starts every cell from these values
+        self.state_values = {"V": self.vm_rest, "Vrec": 0.0}
+        self.state_variables = list(self.state_values.keys())[1:]     # all but V
 
     # ----------------------------------------------------
     # Initialisation
@@ -62,8 +63,9 @@ class AlievPanfilov:
         Vm initialised to Vm_rest (U=0)
         Recovery variable V initialised to 0
         """
-        Vm0 = torch.full((n_nodes,), self.vm_rest, device=self.device, dtype=self.dtype)
-        self.Vrec = torch.zeros(n_nodes, device=self.device, dtype=self.dtype)
+        Vm0 = torch.full((n_nodes,), self.state_values["V"], device=self.device, dtype=self.dtype)
+        self.Vrec = torch.full((n_nodes,), self.state_values["Vrec"], device=self.device,
+                               dtype=self.dtype)
         return Vm0
 
     # ----------------------------------------------------
@@ -77,8 +79,8 @@ class AlievPanfilov:
     # ----------------------------------------------------
     def differentiate(self, Vm: torch.Tensor) -> torch.Tensor:
         """
-        Returns dVm/dt (ionic only)
-        and updates recovery variable internally.
+        Advances the recovery variable by one forward Euler step of dt and
+        returns the ionic part of dVm/dt (mV/ms), i.e. -Iion.
         """
         U = self.U_from_Vm(Vm)  # dimensionless
 
@@ -86,13 +88,13 @@ class AlievPanfilov:
         dV = -(self.epsilon + self.mu1 * self.Vrec / (self.mu2 + U)) \
              * (self.Vrec + self.K * U * (U - self.a - 1.0)) / self.t_norm
 
-        # Update recovery variable
+        # Forward Euler update of the recovery variable
         self.Vrec = self.Vrec + self.dt * dV
 
         # ----- Ionic current (dimensional) -----
         Iion = (self.K * U * (U - self.a) * (U - 1.0) + U * self.Vrec) * self.touAcm2
 
-        # Return dVm/dt = -Iion  
+        # dVm/dt = -Iion
         return -Iion
 
 
@@ -114,7 +116,7 @@ if __name__ == "__main__":
 
     V_list = []
     t = 0.0
-    stim_amp = 40.0  # example: mV/ms units for applied stimulus
+    stim_amp = 40.0  # applied stimulus, mV/ms
 
     for _ in range(int(400/dt)):
         V_list.append([t, Vm.item()])

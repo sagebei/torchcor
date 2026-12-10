@@ -2,7 +2,6 @@ import ast
 import re
 import numpy as np
 import pandas as pd
-import wfdb
 from typing import List, Union
 import matplotlib.pyplot as plt
 
@@ -11,33 +10,35 @@ from torchcor.signalanalysis import tools
 from torchcor.signalanalysis import signalplot
 from torchcor.signalanalysis.io import igb
 
-# plt.style.use('seaborn')
-
 
 class Ecg(general.Signal):
-    """Base class to encapsulate data regarding an ECG recording, inheriting from :class:`signalanalysis.signalanalysis.general.Signal`
+    """12-lead ECG recording, a :class:`~torchcor.signalanalysis.signalanalysis.general.Signal` subclass
 
     See Also
     --------
-    :py:class:`signalanalysis.signalanalysis.general.Signal`
+    :py:class:`torchcor.signalanalysis.signalanalysis.general.Signal`
 
     Methods
     -------
-    read(filename)
-        Reads in the data from the original file. Called upon initialisation
-    read_ecg_from_wfdb(filename, normalise=False)
-        Reads data from a WFDB type series of files, e.g. from the Lobachevsky ECG database
+    read(filename, normalise=False)
+        Reads in the data from the file. Called upon initialisation
+    read_ecg_from_wfdb(filename, sample_rate, comments_file=None, normalise=False)
+        Reads data from a WFDB record, e.g. from the Lobachevsky ECG database
         (https://physionet.org/content/ludb/1.0.1/)
-    get_n_beats(threshold=0.5, min_separation=0.2)
-        Calculates the number of beats given in the recording
-    get_qrs_start()
-        Calculates the start of the QRS complex
+    get_rms(preprocess_data=None, drop_columns=None, unipolar_only=True)
+        Calculates the RMS of the leads
+    get_qrs_start(unipolar_only=True, min_separation=50, plot_result=False)
+        Calculates the start of the QRS complex for each beat
+    plot(separate_beats=False, separate_figs=False)
+        Plots the signal or its beats
     """
 
     def __init__(self,
                  filename: str,
                  **kwargs):
-        """When initialising an ECG, the minimum requirement is to pass the name for the file when opening
+        """Read the ECG from `filename` and split it into beats
+
+        :meth:`read` resets `filter` to None, so no filter is applied even if one is passed.
 
         Parameters
         ----------
@@ -46,16 +47,15 @@ class Ecg(general.Signal):
 
         Other Parameters
         ----------------
-        electrode_file : str
-            File containing the identifiers for the electrode ECG placement. Required if and only if `filename` refers
-            to a .igb data file for a whole torso simulation, and the ECG needs to be derived from these data
         dt : float
-            Time interval between recording data
+            Sampling interval (ms). Required for .igb files
+        sample_rate : float
+            Sampling rate (Hz). Required for WFDB records
 
         See Also
         --------
-        :py:meth:`signalanalysis.signalanalysis.general.Signal.__init__` : Base initialisation method
-        :py:meth:`signalanalysis.signalanalysis.ecg.Ecg.read` : Reads the data from the file into the object
+        :py:meth:`torchcor.signalanalysis.signalanalysis.general.Signal.__init__` : Base initialisation method
+        :py:meth:`torchcor.signalanalysis.signalanalysis.ecg_QS.Ecg.read` : Reads the data from the file into the object
         """
         super(Ecg, self).__init__(**kwargs)
 
@@ -70,23 +70,24 @@ class Ecg(general.Signal):
              filename: str,
              normalise: bool = False,
              **kwargs):
-        """Reads in the data from the original file. Called upon initialisation
+        """Reads in the data from the file. Called upon initialisation
+
+        Files ending in igb, csv or dat are read by the matching module-level reader; any other `filename` is read
+        as a WFDB record.
 
         Parameters
         ----------
         filename : str
-            Location for data (either filename or directory)
+            Data file, or base name of a WFDB record
         normalise : bool, optional
-            Whether or not to normalise the individual leads (no real biophysical rationale for doing this,
-            to be honest), default=False
+            Whether to scale each lead to a maximum absolute value of 1, default=False
 
         See Also
         --------
-        signalanalysis.signalanalysis.ecg.Ecg.read_ecg_from_wfdb : underlying read method for wfdb files
+        torchcor.signalanalysis.signalanalysis.ecg_QS.Ecg.read_ecg_from_wfdb : underlying read method for wfdb files
         """
 
-        # Reset all other values to zero to prevent confusion if reading new data to an existing structure,
-        # for some unknown reason
+        # Reset all attributes (including `filename` and `filter`) before reading
         super().reset()
 
         if filename.endswith("igb"):
@@ -110,9 +111,9 @@ class Ecg(general.Signal):
         Parameters
         ----------
         filename : str
-            Base filename for data (e.g. /path/to/data/1 will read /path/to/data/1.{avf, avl, avr, dat, hea}
+            Base filename of the record (e.g. /path/to/data/1 for /path/to/data/1.{dat, hea})
         sample_rate : float
-            Rate at which data is recorded, e.g. 500 Hz
+            Sampling rate (Hz), e.g. 500; the time index is built in ms
         comments_file : str, optional
             .csv file containing additional data for the ECG, if available
         normalise : bool, optional
@@ -120,11 +121,9 @@ class Ecg(general.Signal):
 
         Notes
         -----
-        The waveform database format is used by several different ECG repositories on www.physionet.org,
-        and the finer points of each import can be difficult to seamlessly integrate. Where values are subject to
-        change between datasets, they are not available as defaults. The required values are thus, but it should be
-        remembered that there remains a certain level of hard-coding (for example, in the use of `comments_file` to
-        extract data).
+        The waveform database format is used by several ECG repositories on www.physionet.org. Values that differ
+        between datasets have no defaults; the reading of `comments_file` is specific to PTB-XL. Values for known
+        datasets:
 
         * Lobachevsky
 
@@ -136,10 +135,10 @@ class Ecg(general.Signal):
             * sample_rate = 500 if from records500/*/*_hr
             * comments_file = 'ptbxl_database.csv'
         """
+        import wfdb         # optional: needed only to read waveform database files
         data_full = wfdb.rdrecord(filename)
 
-        # Reformat the column names according to existing data patterns
-        # Potential values for each lead
+        # Rename the leads to LI, LII, LIII, aVR, aVL, aVF, V1-V6, accepting the spellings below
         lead_poss = dict()
         lead_poss['LI'] = ['LI', 'li', 'I', 'i']
         lead_poss['LII'] = ['LII', 'lii', 'II', 'ii']
@@ -189,20 +188,20 @@ class Ecg(general.Signal):
                 preprocess_data: pd.DataFrame = None,
                 drop_columns: List[str] = None,
                 unipolar_only: bool = True):
-        """Supplement the :meth:`signalanalysis.signalanalysis.general.Signal.get_rms` with `unipolar_only`
+        """Extend :meth:`~torchcor.signalanalysis.signalanalysis.general.Signal.get_rms` with `unipolar_only`
 
         Parameters
         ----------
         preprocess_data : pd.DataFrame, optional
-            See :meth:`signalanalysis.signalanalysis.general.Signal.get_rms`
+            Not used; the RMS is always computed from `self.data`
         drop_columns : list of str, optional
-            See :meth:`signalanalysis.signalanalysis.general.Signal.get_rms`
+            See :meth:`torchcor.signalanalysis.signalanalysis.general.Signal.get_rms`
         unipolar_only : optional
             Whether to use only unipolar ECG leads to calculate RMS, default=True
 
         See Also
         --------
-        :py:meth:`signalanalysis.signalanalysis.general.Signal.get_rms`
+        :py:meth:`torchcor.signalanalysis.signalanalysis.general.Signal.get_rms`
 
         Notes
         -----
@@ -235,26 +234,24 @@ class Ecg(general.Signal):
 
         Parameters
         ----------
-        self : Ecg
-            ECG data to analyse
         unipolar_only : bool, optional
             Whether to use only unipolar leads to calculate RMS, default=True
         min_separation : float, optional
-            Minimum separation from the peak used to detect various beats, default=50ms
+            Time (ms) trimmed from both ends of every beat except the first and last before detection, default=50
         plot_result : bool, optional
             Whether to plot the results for error-checking, default=False
 
         Returns
         -------
         self.qrs_start : list of float
-            QRS start times
+            QRS start time of each beat
 
         Notes
         -----
-        For further details of the action of unipolar_only, see general_analysis.get_signal_rms
+        For the action of unipolar_only, see :func:`torchcor.signalanalysis.signalanalysis.general.get_signal_rms`
 
-        It is faster to use scipy.ndimage.laplace() rather than np.gradient(np.gradient)), but preliminary checks
-        indicated some edge problems that might throw off the results.
+        The second derivative is computed with np.gradient(np.gradient()) rather than the faster
+        scipy.ndimage.laplace(), which gave edge artefacts.
 
         References
         ----------
@@ -263,14 +260,11 @@ class Ecg(general.Signal):
                PLoS ONE, 12(9), 1–14 (2017), https://doi.org/10.1371/journal.pone.0184352
         """
 
-        # self.qrs_start = get_qrs_start(self.data, unipolar_only=unipolar_only, plot_result=plot_result)[0]
-
         # If individual beats not yet separated, do so now
         if not self.beats:
             self.get_beats()
 
-        # Remove the requested sections from the beginning/end of the individual beat traces (which are originally
-        # lossless, so extend to the peak of the prior and following beat RMS data)
+        # Trim min_separation from both ends of each inner beat, so that the neighbouring beats' peaks are excluded
         beats_short = self.beats.copy()
         for i_beat in range(1, len(beats_short) - 1):
             beat_short = beats_short[i_beat]
@@ -299,19 +293,15 @@ class Ecg(general.Signal):
     def plot(self,
              separate_beats: bool = False,
              separate_figs: bool = False):
-        """Method to plot the data of the ECG
-
-        Passes the function to the ECG plotting script, with the option to plot the individual beats instead of the
-        entire signal; also, to plot these on individual figures or overlaid on the same figure
+        """Plot the ECG with :func:`torchcor.signalanalysis.signalplot.ecg.plot`
 
         Parameters
         ----------
         separate_beats : bool, optional
-            Whether to plot the entire signal (false), or to plot the individual detected beats one after the other,
-            default=False
+            True plots the entire signal; False plots the detected beats, default=False
         separate_figs : bool, optional
-            When plotting the separate beats (if requested), whether to plot the individual beats one on top of the
-            other on a single figure (true), or on separate figures (false), default=False
+            Only used if `separate_beats` is False: True plots each beat on its own figure, False overlays all beats
+            on one figure, default=False
 
         Returns
         -------
@@ -336,37 +326,21 @@ class Ecg(general.Signal):
 def read_ecg_from_igb(filename: str,
                       dt: float,
                       normalise: bool = False) -> pd.DataFrame:
-    """Translate the phie.igb file(s) to 10-lead, 12-trace ECG data
-
-    Extracts the complete mesh data from the phie.igb file using CARPutils, which contains the data for the body
-    surface potential for an entire human torso, before then extracting only those nodes that are relevant to the
-    12-lead ECG, before converting to the ECG itself
+    """Compute the 12-lead ECG from the electrode potentials stored in an .igb file
 
     Parameters
     ----------
     filename : str
-        Filename for the phie.igb data to extract
-    electrode_file : str
-        File which contains the node indices in the mesh that correspond to the placement of the leads for the
-        10-lead ECG. Default given in get_electrode_phie function.
+        .igb file whose first 10 traces are the potentials at the electrodes V1-V6, RA, LA, RL, LL (in that order)
     dt : float
-        Time interval from which to construct the time data to associate with the ECG
+        Sampling interval (ms) used to build the time index; must lie in (0.1, 50)
     normalise : bool, optional
         Whether or not to normalise the ECG signals on a per-lead basis, default=False
 
     Returns
     -------
     ecgs : pd.DataFrame
-        DataFrame with Vm data for each of the labelled leads (the dictionary keys are the names of the leads)
-
-    Notes
-    -----
-    For the .igb data used thus far, the `electrode_file` can be accessed via ``signalanalysis.data.datafiles.ELECTRODES``,
-    and `dt` is 2ms.
-
-    References
-    ----------
-    https://carpentry.medunigraz.at/carputils/generated/carputils.carpio.igb.IGBFile.html#carputils.carpio.igb.IGBFile
+        One column per lead, indexed by time (ms)
     """
 
     data, _, _ = igb.read(filename)
@@ -386,7 +360,7 @@ def read_ecg_from_igb(filename: str,
 
 def read_ecg_from_dat(filename: str,
                       normalise: bool = False) -> pd.DataFrame:
-    """Read ECG data from .dat file
+    """Read ECG data from a space-delimited .dat file with columns t, I, II, III, aVR, aVL, aVF, V1-V6
 
     Parameters
     ----------
@@ -411,7 +385,7 @@ def read_ecg_from_dat(filename: str,
     ecg['aVR'] = ecgdata[:, 4]
     ecg['aVL'] = ecgdata[:, 5]
     ecg['aVF'] = ecgdata[:, 6]
-    # Precordeal leads
+    # Precordial leads
     ecg['V1'] = ecgdata[:, 7]
     ecg['V2'] = ecgdata[:, 8]
     ecg['V3'] = ecgdata[:, 9]
@@ -435,19 +409,20 @@ def read_ecg_from_csv(filename: str,
     Parameters
     ----------
     filename : str
-        Name/location of the .dat file to read
+        Name/location of the .csv file to read
     normalise : bool, optional
-        Whether or not to normalise the ECG signals on a per-lead basis, default=True
+        Whether or not to normalise the ECG signals on a per-lead basis, default=False
 
     Returns
     -------
-    ecg : list of pd.DataFrame
+    ecg : pd.DataFrame
         Extracted data for the 12-lead ECG
 
     Notes
     -----
-    Relies on the first line of the .csv labelling the 12 leads of the ECG, in the form ['I', 'II', 'III',  'aVR',
-    'aVL', 'aVF', 'V1', 'V2', 'V3', 'V4', 'V5', 'V6'], and the time data under the label 't_ref'
+    The table starts on the line after the 'Number of Samples' line, whose value is checked against the number of
+    rows read. Its header must name the leads 'I', 'II', 'III', 'aVR', 'aVL', 'aVF', 'V1'-'V6' and the time 't_ref'.
+    The last row is dropped.
     """
     line_count = 0
     with open(filename, 'r') as pFile:
@@ -473,7 +448,7 @@ def read_ecg_from_csv(filename: str,
     ecg['aVR'] = ecgdata['aVR'].values
     ecg['aVL'] = ecgdata['aVL'].values
     ecg['aVF'] = ecgdata['aVF'].values
-    # Precordeal leads
+    # Precordial leads
     ecg['V1'] = ecgdata['V1'].values
     ecg['V2'] = ecgdata['V2'].values
     ecg['V3'] = ecgdata['V3'].values
@@ -496,25 +471,14 @@ def get_electrode_phie(phie_data: np.ndarray) -> pd.DataFrame:
     Parameters
     ----------
     phie_data : np.ndarray
-        Numpy array that holds all phie data for all nodes in a given mesh
-    electrode_file : str
-        File containing entries corresponding to the nodes of the mesh which determine the location of the 10 leads
-        for the ECG. Will default to very project specific location. The input text file has each node on a separate
-        line (zero-indexed), with the node locations given in order: V1, V2, V3, V4, V5, V6, RA, LA, RL,
-        LL.
+        Array of shape (n_traces, n_t) whose first 10 rows are the potentials at the electrodes V1, V2, V3, V4, V5,
+        V6, RA, LA, RL, LL (in that order)
 
     Returns
     -------
     electrode_data : pd.DataFrame
-        Dataframe of phie data for each node, with the dictionary key labelling which node it is.
-
-    Notes
-    -----
-    For the .igb data used thus far, the `electrode_file` can be accessed via ``signalanalysis.data.datafiles.ELECTRODES``,
+        One column per electrode, one row per time step
     """
-
-    # Extract node locations for ECG data, then pull data corresponding to those nodes
-    #pts_electrodes = np.loadtxt(electrode_file, usecols=(1,), dtype=int)
 
     electrode_data = pd.DataFrame({'V1': phie_data[0, :],
                                    'V2': phie_data[1, :],
@@ -533,17 +497,18 @@ def get_electrode_phie(phie_data: np.ndarray) -> pd.DataFrame:
 def get_ecg_from_electrodes(electrode_data: pd.DataFrame) -> pd.DataFrame:
     """Converts electrode phi_e data to ECG lead data
 
-    Takes dictionary of phi_e data for 10-lead ECG, and converts these data to standard ECG trace data
+    Precordial leads are referenced to the Wilson central terminal; limb and augmented leads use the standard
+    definitions. RL is not used.
 
     Parameters
     ----------
     electrode_data : pd.DataFrame
-        Dictionary with keys corresponding to lead locations
+        Electrode potentials, columns V1-V6, RA, LA, LL
 
     Returns
     -------
     ecg : pd.DataFrame
-        Dictionary with keys corresponding to the ECG traces
+        Columns V1-V6, LI, LII, LIII, aVR, aVL, aVF
     """
 
     # Wilson Central Terminal
@@ -558,7 +523,7 @@ def get_ecg_from_electrodes(electrode_data: pd.DataFrame) -> pd.DataFrame:
     ecg['V5'] = electrode_data['V5'] - wct
     ecg['V6'] = electrode_data['V6'] - wct
 
-    # Eindhoven limb leads
+    # Einthoven limb leads
     ecg['LI'] = electrode_data['LA'] - electrode_data['RA']
     ecg['LII'] = electrode_data['LL'] - electrode_data['RA']
     ecg['LIII'] = electrode_data['LL'] - electrode_data['LA']
@@ -595,10 +560,10 @@ def get_qrs_start(ecgs: Union[pd.DataFrame, List[pd.DataFrame]],
 
     Notes
     -----
-    For further details of the action of unipolar_only, see general_analysis.get_signal_rms
+    For the action of unipolar_only, see :func:`torchcor.signalanalysis.signalanalysis.general.get_signal_rms`
 
-    It is faster to use scipy.ndimage.laplace() rather than np.gradient(np.gradient)), but preliminary checks
-    indicated some edge problems that might throw off the results.
+    The second derivative is computed with np.gradient(np.gradient()) rather than the faster
+    scipy.ndimage.laplace(), which gave edge artefacts.
 
     References
     ----------

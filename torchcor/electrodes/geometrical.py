@@ -6,7 +6,7 @@ import numpy as np
 #
 
 #########################################
-# Function to rotate one vector to be aligned with another (by Marina Strocchi)
+# Rotation matrix mapping unit vector v_rotate onto unit vector v_target (by Marina Strocchi)
 #########################################
 def computeRotationMatrix(v_target, v_rotate):
     
@@ -32,7 +32,7 @@ def computeRotationMatrix(v_target, v_rotate):
     return R
     
 #########################################
-# Function to rotate one vector to be aligned with another (by Marina Strocchi)
+# Rotation matrix about unit axis u by angle theta in radians (by Marina Strocchi)
 #########################################
 def computeAxisRotationMatrix(u, theta):
     
@@ -51,7 +51,7 @@ def computeAxisRotationMatrix(u, theta):
     return R
 
 #########################################
-# Function to compute area of triangle from vertices
+# Vector area of triangle (a, b, c): half the cross product; its norm is the area
 #########################################
 def computeTriangleArea(a, b, c):
     
@@ -63,7 +63,7 @@ def computeTriangleArea(a, b, c):
     return area
     
 #########################################
-# Function to compute normal to plane given three points in plane
+# Unit normal to the plane through three points
 #########################################
 def computeNormalToPlane(a, b, c):
 

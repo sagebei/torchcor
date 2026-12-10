@@ -42,8 +42,8 @@ class Monodomain:
         self.material_config = None
 
         
-        self.Chi = 1  # mm
-        self.Cm = 1  # uFmm
+        self.Chi = 1
+        self.Cm = 1
         self.K = None
         self.M = None
         self.A = None
@@ -61,7 +61,7 @@ class Monodomain:
         y = np.linspace(0, L, self.Ny)
         X, Y = np.meshgrid(x, y)
 
-        # Flatten the X, Y, Z arrays for input to Delaunay
+        # Flatten the X, Y grids into the (N, 2) points passed to Delaunay
         vertices = np.vstack([X.flatten(), Y.flatten()]).T
         self.triangles = torch.from_numpy(Delaunay(vertices).simplices).to(dtype=torch.long, device=device)
         self.vertices = torch.from_numpy(vertices).to(dtype=self.dtype, device=device)
