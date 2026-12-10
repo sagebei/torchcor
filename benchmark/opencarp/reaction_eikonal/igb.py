@@ -1,6 +1,6 @@
-"""Read openCARP IGB output, and save this run's results for comparison.
+"""Read IGB output, and save this run's results for comparison.
 
-openCARP writes an IGB file as a 1024-byte ASCII header -- space-separated
+An IGB file is a 1024-byte ASCII header -- space-separated
 ``key:value`` pairs -- followed by the raw samples, ``x`` values per frame and
 ``t`` frames.  Only the fields this benchmark needs are interpreted.
 
@@ -23,12 +23,12 @@ def read_igb(path):
     """Return ``(values, header)`` -- values shaped ``(t, x)``, header a dict."""
     with open(path, "rb") as fh:
         header = fh.read(1024).decode("ascii", "replace")
-        # Later keys win: openCARP repeats ``dim_x`` with a different meaning.
+        # Later keys win: the header repeats ``dim_x`` with a different meaning.
         meta = dict(tok.split(":", 1) for tok in header.split() if ":" in tok)
         dtype = TYPES.get(meta.get("type", "float"), np.float32)
         values = np.frombuffer(fh.read(), dtype=dtype)
-    # The frame count comes from the data, not from the header: openCARP
-    # stamps the simulation's frame count on the activation-time file even
+    # The frame count comes from the data, not from the header: the
+    # activation-time file carries the simulation's frame count even
     # though it holds a single frame.
     x = int(meta["x"])
     return values.reshape(-1, x), meta

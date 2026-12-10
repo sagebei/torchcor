@@ -1,4 +1,6 @@
 from torchcor.electrophysiology.monodomain import Monodomain
+from torchcor.electrophysiology.bidomain import Bidomain
+from torchcor.electrophysiology.pseudo_bidomain import PseudoBidomain
 from torchcor.electrophysiology.reaction_eikonal import ReactionEikonal
 from torchcor.electrophysiology.reaction_eikonal import Eikonal
 from torchcor.electrophysiology.prepace import PrePace

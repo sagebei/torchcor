@@ -238,11 +238,6 @@ class Bidomain(Monodomain):
     def add_extracellular_stimulus(self, vtx_filepath, start, duration, intensity,
                                    period=None, count=1):
         """Inject current into the extracellular space at the nodes of ``vtx_filepath``.
-
-        ``intensity`` is a volume density in uA/cm^3 (openCARP's ``I_ex``),
-        positive for a current source.  The pulse timing is that of
-        :meth:`add_stimulus`.  Without a ground the net injected current is
-        removed (spread over the mesh), as openCARP does.
         """
         if period is None:
             period = self.T
@@ -250,27 +245,15 @@ class Bidomain(Monodomain):
 
     def add_extracellular_potential(self, vtx_filepath, start, duration, strength,
                                     period=None, count=1):
-        """Clamp ``phi_e`` at the nodes of ``vtx_filepath`` to ``strength`` (mV) during
-        the pulses, and to 0 mV between them (openCARP's closed-loop ``Phi_ex``)."""
         if period is None:
             period = self.T
         self.potential_stimuli.add(vtx_filepath, start, duration, strength, period, count)
         self.potential_nodes.append(self.potential_stimuli.load_stimulus_region(vtx_filepath))
 
     def add_ground(self, vtx_filepath):
-        """Ground the nodes of ``vtx_filepath``: ``phi_e = 0`` there (openCARP's ``GND_ex``)."""
         self.ground_nodes.append(self.stimuli.load_stimulus_region(vtx_filepath))
 
     def add_bath(self, region_ids, conductivity=1.0):
-        """Make the elements of ``region_ids`` a bath: extracellular space without
-        cells, of isotropic conductivity ``conductivity`` (S/m; openCARP's ``g_bath``).
-
-        The tissue is then the other elements, and ``Vm`` is solved for on their
-        nodes only.  Bath elements have no ionic model (one with
-        ``region_ids=None`` takes the other unlisted tags) and ignore the
-        conductivities of :meth:`add_conductivity`.  Electrodes and grounds may
-        lie anywhere; transmembrane stimuli act on tissue nodes only.
-        """
         if self.elems is None:
             raise RuntimeError("load the mesh before adding a bath")
         tags, mesh_tags = {int(tag) for tag in region_ids}, set(self.unique_regions)
@@ -347,6 +330,10 @@ class Bidomain(Monodomain):
         return torch.sparse_coo_tensor(torch.stack([idx, idx]), torch.sparse.sum(M, dim=1).to_dense(),
                                        (n, n), check_invariants=False).coalesce()
 
+    def _parabolic_conductivity(self):
+        """The conductivity tensors of the parabolic system and of the elliptic source (``K_i``)."""
+        return self.sigma_i
+
     def assemble(self):
         self.sigma_i, self.sigma_e, self.sigma_m = self.conductivity.calculate_sigma(self.fibres)
         if self.sigma_i is None or self.sigma_e is None:
@@ -354,8 +341,7 @@ class Bidomain(Monodomain):
                              "call add_conductivity with il, it, el and et")
 
         f64 = torch.float64
-        sigma_i = self.sigma_i.to(f64)
-        sigma_ie = sigma_i + self.sigma_e.to(f64)     # bulk conductivity
+        sigma_ie = self.sigma_i.to(f64) + self.sigma_e.to(f64)     # bulk conductivity
         assemble_mesh = assemble_tissue = self._fem(self.nodes, self.elems)
         self._ionic_nodes = [im.node_indices for im in self.ionic_models]
         if self.bath:
@@ -379,7 +365,7 @@ class Bidomain(Monodomain):
                           f"current and start at 0 mV")
 
         # parabolic system, on the tissue nodes: the monodomain's with K_i in place of K
-        K_i, M = assemble_tissue(sigma_i)
+        K_i, M = assemble_tissue(self._parabolic_conductivity().to(f64))
         K_i = (K_i / self.Chi).coalesce()
         if self.mass_lumping:
             M = self._lumped(M)
@@ -391,7 +377,7 @@ class Bidomain(Monodomain):
         self.K = self.K_i
         self.A = _compact(A.to_sparse_csr())
         self.cg = ConjugateGradient(self.pcd, self.A, dtype=torch.float64)
-        del K_i, M, A, sigma_i                        # free before the elliptic set-up
+        del K_i, M, A                                 # free before the elliptic set-up
 
         # elliptic system, on all nodes; injected currents act through all nodes' mass matrix
         K_ie, M_e = assemble_mesh(sigma_ie)

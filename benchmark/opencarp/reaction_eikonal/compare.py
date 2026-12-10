@@ -1,8 +1,8 @@
-"""Compare TorchCor's reaction-eikonal run against openCARP's, node by node.
+"""Compare TorchCor's reaction-eikonal run against the reference run, node by node.
 
 Both sides must have been run first:
 
-    ./run_case_AF.slurm                 # openCARP  -> biv/act.igb, biv/vm.igb
+    ./run_case_AF.slurm                 # reference -> biv/act.igb, biv/vm.igb
     python igb.py                       #           -> results/*.npy
     python ../../../demo/eikonal_ventricle.py   # TorchCor -> demo/biventricle_eikonal/*.pt
 

@@ -64,7 +64,7 @@ Vm = simulator.solve(a_tol=1e-5, r_tol=1e-5, max_iter=100, snapshot_interval=sna
                      verbose=True, result_path=result_dir)          # Vm: (frames, nodes)
 
 # =====================================================================
-# STEP 2: the electrode file: a .pts file in um (as openCARP's phie_rec_ptf), in the heart mesh's
+# STEP 2: the electrode file: a .pts file in um, in the heart mesh's
 #   coordinates, one line per electrode in the order V1-V6, RA, LA, RL, LL. Here the electrodes are
 #   the skin nodes demo_download.py chose on the torso (lf_src.vtx); with your own file, skip this.
 # =====================================================================

@@ -1,6 +1,6 @@
 import torch
 import torchcor as tc
-from torchcor.electrophysiology.bidomain import Bidomain
+from torchcor.electrophysiology import Bidomain
 from torchcor.ionic import TenTusscherPanfilov
 from pathlib import Path
 
@@ -70,7 +70,3 @@ electrogram = Phi_e[:, node]
 downstroke = int((electrogram[1:] - electrogram[:-1]).argmin()) * snapshot_interval
 print(f"node {node}: activation at {ATs[node].item():.0f} ms, electrogram downstroke "
       f"between {downstroke} and {downstroke + snapshot_interval} ms", flush=True)
-
-# Optional output: Vm and phi_e as openCARP IGB files with simulator.vm_to_igb(Vm, "vm.igb")
-# and simulator.vm_to_igb(Phi_e, "phie.igb"), or VTK of every 10th Vm snapshot with
-# simulator.vm_to_vtk(Vm=Vm, step=10)

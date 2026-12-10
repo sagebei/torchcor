@@ -10,7 +10,7 @@ then
   # single rank is mandatory and threads are the only parallelism available.
   #
   # The distributed v20 .deb is built with USE_OPENMP=UTILS, which leaves the
-  # physics serial -- it links no libgomp at all.  OPENCARP_OMP below points at
+  # physics serial -- it links no libgomp at all.  The OMP directory below is
   # a source build configured with -DUSE_OPENMP=ON, whose tenTusscherPanfilov
   # node loop and eikonal solver are threaded.  Results are bit-identical to
   # the .deb build and to each other at every thread count.
@@ -57,7 +57,7 @@ cd $WORKDIR
 MESHFNAME="/home/bzhou6/Data/ventricle/Case_1/Case_1"
 
 LOPTF=${WORKDIR}'/petsc_cg_opts'
-# -parab_use_pt / -cg_precond were removed in openCARP v20; the preconditioner
+# -parab_use_pt / -cg_precond were removed in v20; the preconditioner
 # is selected in ${LOPTF} (-pc_type jacobi).
 CGSTR="-cg_maxit_parab 100 -cg_tol_parab 1e-5 -cg_norm_parab 0 -parab_options_file ${LOPTF}"
 CARPSTR="${CARPDIR}/${CARPBIN} +F parameters.par -meshname ${MESHFNAME} ${CGSTR}"

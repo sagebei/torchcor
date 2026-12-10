@@ -17,7 +17,7 @@ parab_solve    = 1
 # This file and demo/eikonal_ventricle.py describe the same simulation:
 # same mesh, ionic model and cell type, same conduction velocities, same
 # stimulus sites and onsets, same foot current, dt and duration.  Compare with
-#   python benchmark/opencarp/reaction_eikonal/compare.py
+#   python compare.py
 num_phys_regions         = 1
 phys_region[0].name      = "eikonal"
 phys_region[0].ptype     = 2          # 0: Intracellular Electrics, 2: Eikonal
