@@ -17,7 +17,7 @@
 
 ---
 
-**TorchCor 2.0 is a GPU-native finite element simulation enviroment for cardiac multiphysics, built on PyTorch.** Simulate electrical propagation, compute twelve-lead ECGs, study passive and active tissue deformation, and couple excitation to pumping through a closed circulation.
+**TorchCor 2.0 is a finite element simulation enviroment for cardiac multiphysics on GPU, built on PyTorch.** Simulate electrical propagation, compute twelve-lead ECGs, study passive and active tissue deformation, and couple excitation to pumping through a closed circulation.
 
 TorchCor 1.0 focused on monodomain electrophysiology. **TorchCor 2.0 adds nonlinear mechanics and electromechanical coupling, alongside ECG computation and reaction–eikonal excitation.** Use the electrical and mechanical models independently or combine them in Python.
 > **⚡ New — [TorchCor Lightning](https://torchcor.org/) Desktop App (Windows · Ubuntu / Linux · macOS)**
