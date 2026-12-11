@@ -266,7 +266,7 @@ def _aggregate(A: torch.Tensor, block: int):
     are a random-priority distance-two MIS; each node joins a root within two steps."""
     device = A.device
     n = A.shape[0] // block
-    nodes_i, nodes_j = _rows(A) // block, A.col_indices() // block
+    nodes_i, nodes_j = _rows(A) // block, A.col_indices().long() // block
     edge = nodes_i != nodes_j
     key = torch.unique(torch.cat([nodes_i[edge] * n + nodes_j[edge],
                                   nodes_j[edge] * n + nodes_i[edge]]))

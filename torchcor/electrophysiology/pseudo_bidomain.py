@@ -43,7 +43,7 @@ class PseudoBidomain(Bidomain):
             start_time = time.time()
 
         ### parabolic: Crank-Nicolson from v ###
-        b = self.Cm * (self.M @ v) - self.dt * (self.K_i @ ((1.0 - self.theta) * v))
+        b = self.Cm * (self.M @ v) - self.dt * (self.K @ ((1.0 - self.theta) * v))
         u, n_iter = self.cg.solve(b, a_tol=a_tol, r_tol=r_tol, max_iter=max_iter)
         if verbose:
             if timed:

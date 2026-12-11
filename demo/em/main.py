@@ -1,7 +1,7 @@
 """Four-chamber cardiac electromechanics with TorchCor: five beats of one heart.
 
     python main.py [--beats 5] [--device cuda:0] [--out results]
-                   [--pericardium {continuous,reanchor,beats-only}] [--fix-veins]
+                   [--pericardium {continuous,reanchor}] [--fix-veins]
                    [--land-rate-from MS]
 
 A self-contained example. Every parameter is set below, and only the heart's
@@ -17,9 +17,7 @@ patient (combination 1267 of the HCM3 cohort). The run has four stages:
    - continuous (default): unchanged, acting on the displacement from the
      unloaded heart throughout, so loading runs straight into the beats;
    - reanchor: at rest at the loaded shape, with a pressure taking over the
-     force they carried;
-   - beats-only: left out of unloading and loading, then joining the beats at
-     rest at the loaded shape.
+     force they carried.
    With --fix-veins, the right pulmonary vein and
    superior vena cava surfaces (RPVs, SVC) are held fixed instead of on
    springs, in unloading, loading and the beats.
@@ -214,15 +212,13 @@ def passive_tissue(tags, unloading):
     return VolumetricPenalty(CompositeMaterial(guccione, IsochoricMaterial(neo_hookean)), KAPPA)
 
 
-def loads_and_supports(mesh, owners, pressure, omit=(), fixed=()):
+def loads_and_supports(mesh, owners, pressure, fixed=()):
     """Pressure ``pressure[c]`` (kPa, a number or a function of time) on each cavity
-    lining, and the springs, except those on the surfaces in ``omit``; the
-    surfaces in ``fixed`` are held in place instead (zero displacement)."""
+    lining, and the springs; the surfaces in ``fixed`` are held in place instead
+    (zero displacement)."""
     scale = read_element_data(MESH / "pericardium_scale.dat", device=mesh.device)
     bcs = [FollowerPressure.on_surface(mesh, CAVITY[c], pressure[c]) for c in CHAMBERS]
     for surface, s in SPRINGS.items():
-        if surface in omit:
-            continue
         if surface in fixed:
             bcs.append(DirichletBC.on_surface(mesh, surface))
             continue
@@ -238,20 +234,17 @@ def centroid(mesh):
             torch.tensor([1.0 / 6.0], device=mesh.device, dtype=mesh.dtype))
 
 
-def unload(device, out, with_pericardium=True, fix_veins=False):
+def unload(device, out, fix_veins=False):
     """The stress-free nodes that the start pressures inflate onto the imaged heart,
-    with or without the pericardial springs, and with the veins on springs or
-    fixed (the loading must match)."""
-    path = out / ("unloaded" + ("" if with_pericardium else "_without_pericardium")
-                  + ("_fixed_veins" if fix_veins else "") + ".pt")
+    with the veins on springs or fixed (the loading must match)."""
+    path = out / ("unloaded" + ("_fixed_veins" if fix_veins else "") + ".pt")
     if path.exists():
         return torch.load(path, map_location=device)
     mesh, tags, fibres, sheets, owners = read_heart(device)
     pressure = {c: START[c] * MMHG for c in CHAMBERS}
-    omit = () if with_pericardium else (PERICARDIUM,)
     simulation = Mechanics(mesh, passive_tissue(tags, unloading=True),
                            axes=MaterialAxes(f=fibres, s=sheets),
-                           boundary=loads_and_supports(mesh, owners, pressure, omit,
+                           boundary=loads_and_supports(mesh, owners, pressure,
                                                        VEINS if fix_veins else ()),
                            bulk_modulus=None, quadrature_order=2, quadrature_rule=centroid(mesh),
                            chunk_size=CHUNK)
@@ -265,7 +258,7 @@ def unload(device, out, with_pericardium=True, fix_veins=False):
 
 def build_heart(device, points, mode="reanchor", fix_veins=False):
     """The unloaded heart with its tissue, active stress, loads and supports, loaded
-    with the pericardium in ``mode`` (reanchor, continuous or beats-only) and the
+    with the pericardium in ``mode`` (reanchor or continuous) and the
     veins on springs or fixed (as it was unloaded)."""
     mesh, tags, fibres, sheets, owners = read_heart(device, points)
     load = {c: START[c] * MMHG for c in CHAMBERS}      # kPa; the circulation updates it
@@ -273,7 +266,7 @@ def build_heart(device, points, mode="reanchor", fix_veins=False):
                                   fixed=VEINS if fix_veins else ())
     # With reanchor, the pericardial springs come to rest at the loaded shape
     # after loading and this pressure takes over the force they carried (it
-    # stays zero in the other modes).
+    # stays zero in continuous).
     pericardium = boundary[len(CHAMBERS)]
     prestress = torch.zeros(len(pericardium.face_set.connectivity), device=device,
                             dtype=mesh.dtype)
@@ -299,14 +292,9 @@ def build_heart(device, points, mode="reanchor", fix_veins=False):
     def load_at(fraction):
         for c in CHAMBERS:
             load[c] = fraction * START[c] * MMHG
-    if mode == "beats-only":
-        coupling.problem.suspend_supports([pericardium.name])
     coupling.inflate(load_at, steps=10, log=print)
-    if mode == "beats-only":
-        coupling.problem.suspend_supports([pericardium.name], suspended=False)
     if mode == "reanchor":
         prestress.copy_(normal_spring_pressure(pericardium, mesh.points, coupling.displacement))
-    if mode != "continuous":
         coupling.problem.anchor_supports(coupling.displacement, names=[pericardium.name])
 
     dynamics = FirstOrderDynamicSolver(coupling.problem, **DYNAMICS,
@@ -480,11 +468,10 @@ def main():
     parser.add_argument("--ms", type=float, default=None, help="duration; default: the beats")
     parser.add_argument("--device", default="cuda:0" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--out", type=Path, default=Path("results"))
-    parser.add_argument("--pericardium", choices=("continuous", "reanchor", "beats-only"),
+    parser.add_argument("--pericardium", choices=("continuous", "reanchor"),
                         default="continuous",
                         help="the pericardial springs from loading into the beats: unchanged "
-                             "throughout (default), re-anchored at the loaded shape, or left "
-                             "out of unloading and loading")
+                             "throughout (default), or re-anchored at the loaded shape")
     parser.add_argument("--fix-veins", action="store_true",
                         help="hold the right pulmonary veins and the superior vena cava fixed "
                              "instead of on springs, in unloading, loading and the beats")
@@ -501,7 +488,7 @@ def main():
     seconds = {}                                   # wall time of each stage, for timing.json
 
     # 1-2. The unloaded heart, inflated to the start pressures.
-    points = unload(device, out, mode != "beats-only", fix_veins)
+    points = unload(device, out, fix_veins)
     seconds["unloading"] = time.time() - t0      # ~0 when a saved unloaded*.pt is reused
     mesh, tags, fibres, sheets, coupling, cavity, amg = build_heart(device, points, mode, fix_veins)
     seconds["setup_and_loading"] = time.time() - t0 - seconds["unloading"]

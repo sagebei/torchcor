@@ -331,7 +331,7 @@ class Bidomain(Monodomain):
                                        (n, n), check_invariants=False).coalesce()
 
     def _parabolic_conductivity(self):
-        """The conductivity tensors of the parabolic system and of the elliptic source (``K_i``)."""
+        """The conductivity tensors of the parabolic system (``K``)."""
         return self.sigma_i
 
     def assemble(self):
@@ -364,20 +364,27 @@ class Bidomain(Monodomain):
             warnings.warn(f"{n_free} tissue nodes have no ionic model: they carry no ionic "
                           f"current and start at 0 mV")
 
-        # parabolic system, on the tissue nodes: the monodomain's with K_i in place of K
-        K_i, M = assemble_tissue(self._parabolic_conductivity().to(f64))
-        K_i = (K_i / self.Chi).coalesce()
+        # parabolic system, on the tissue nodes
+        sigma = self._parabolic_conductivity()
+        K, M = assemble_tissue(sigma.to(f64))
+        K = (K / self.Chi).coalesce()
         if self.mass_lumping:
             M = self._lumped(M)
-        A = (M * self.Cm + K_i * (self.dt * self.theta)).coalesce()
+        A = (M * self.Cm + K * (self.dt * self.theta)).coalesce()
         self.pcd = Preconditioner()
         self.pcd.create_Jocobi(A)
         self.M = _compact(M.to_sparse_csr())
-        self.K_i = _compact(K_i.to_sparse_csr())
-        self.K = self.K_i
+        self.K = _compact(K.to_sparse_csr())
         self.A = _compact(A.to_sparse_csr())
         self.cg = ConjugateGradient(self.pcd, self.A, dtype=torch.float64)
-        del K_i, M, A                                 # free before the elliptic set-up
+        del K, M, A                                   # free before the elliptic set-up
+
+        # source of the elliptic system: K_i, which is K unless the parabolic conductivity differs
+        self.K_i = self.K
+        if sigma is not self.sigma_i:
+            K_i = assemble_tissue(self.sigma_i.to(f64))[0]
+            self.K_i = _compact((K_i / self.Chi).coalesce().to_sparse_csr())
+            del K_i
 
         # elliptic system, on all nodes; injected currents act through all nodes' mass matrix
         K_ie, M_e = assemble_mesh(sigma_ie)
