@@ -32,7 +32,7 @@ TorchCor 1.0 focused on monodomain electrophysiology. **TorchCor 2.0 adds nonlin
   <tr>
     <td width="50%" valign="top">
       <strong>🫀 Full Cardiac Multiphysics</strong><br />
-      Couple 10 built-in ionic models, monodomain &amp; reaction–eikonal propagation, lead-field 12-lead ECGs, nonlinear hyperelastic mechanics, active contraction, and closed-loop circulation (<code>CircAdapt</code> &amp; Korakianitis–Shi).
+      Couple 10 built-in ionic models,  bidomain & monodomain &amp; reaction–eikonal propagation, lead-field 12-lead ECGs, nonlinear hyperelastic mechanics, active contraction, and closed-loop circulation (<code>CircAdapt</code> &amp; Korakianitis–Shi).
     </td>
     <td width="50%" valign="top">
       <strong>🚀 GPU-Native PyTorch Engine</strong><br />
@@ -209,9 +209,19 @@ The runner saves numerical results and comparison figures. The [mechanics guide]
 
 ## 📚 Citation
 
-If TorchCor contributes to your research, please cite the paper describing the first release and the original publications for the physical models you use:
+If TorchCor contributes to your research, please consider citing the TorchCor paper(s)
 
 ```bibtex
+@article{zhou2027torchcor,
+  title   = {TorchCor 2.0: GPU-accelerated finite element simulation environment
+             for coupled multiscale electrophysiology, biomechanics and haemodynamics},
+  author  = {Zhou, Bei and Ashton, Edward and Rodero, Cristobal and Kulkarni, Aditi and
+             Cicci, Ludovica and Qian, Shuang and Zhong, Wei and Corrado, Cesare and
+             Balmus, Maximilian and Lefebvre, Arthur and Niederer, Steven},
+  journal = {arXiv preprint arXiv:2612.17709},
+  year    = {2026}
+}
+
 @article{zhou2026torchcor,
   title   = {TorchCor: High-performance cardiac electrophysiology simulations
              with the finite element method on GPUs},
